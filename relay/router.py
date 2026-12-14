@@ -23,6 +23,7 @@ from .policy import (
 
 PICK_KEY = "astr_relay:pick"
 COUNT_KEY = "astr_relay:counted"
+RESPONSE_KEY = "astr_relay:responded"
 EST_KEY = "astr_relay:estimated"
 SYNC_INTERVAL = 600.0
 EVENT_KEEP = 200
@@ -67,7 +68,7 @@ def event_signals(event: Any) -> Dict[str, Any]:
 
 
 def bot_of(event: Any) -> str:
-    """bot 标识：优先平台实例配置 id（如 露娜），有账号 id 时拼成 露娜#123456。"""
+    """bot 标识统一用平台实例配置 id（如 露娜）；补账从 umo 只能拿到这一段。"""
     platform_id = ""
     try:
         fn = getattr(event, "get_platform_id", None)
@@ -81,15 +82,13 @@ def bot_of(event: Any) -> str:
             platform_id = str(getattr(meta, "id", "") or "") if meta is not None else ""
         except Exception:
             platform_id = ""
-    self_id = ""
+    if platform_id:
+        return platform_id
     try:
         sid = event.get_self_id()
-        self_id = str(sid) if sid else ""
+        return str(sid) if sid else ""
     except Exception:
-        self_id = ""
-    if platform_id and self_id:
-        return f"{platform_id}#{self_id}"
-    return platform_id or self_id
+        return ""
 
 
 def _profile_name(profile_id: str, raw_name: Any) -> str:
@@ -458,6 +457,9 @@ class Router:
     async def on_llm_response(self, event: Any, response: Any = None) -> None:
         if not self.plugin.enabled:
             return
+        if event.get_extra(RESPONSE_KEY):
+            return
+        event.set_extra(RESPONSE_KEY, True)
         pick = event.get_extra(PICK_KEY)
         if not isinstance(pick, dict) or not pick.get("provider_id"):
             return
@@ -467,6 +469,8 @@ class Router:
         profile_id = str(pick.get("profile_id") or "")
         profile_name = str(pick.get("profile_name") or "")
         bot = bot_of(event)
+        role = str(getattr(response, "role", "") or "")
+        is_error = role == "err"
         tokens = 0
         usage = getattr(response, "usage", None)
         if usage is not None:
@@ -487,7 +491,7 @@ class Router:
                 profile_name=profile_name,
                 now=now,
             )
-        elif not event.get_extra(EST_KEY):
+        elif not is_error and not event.get_extra(EST_KEY):
             chars = int(pick.get("chars") or 0)
             tokens = self.plugin.ledger.record_estimate(
                 provider_id,
@@ -499,7 +503,7 @@ class Router:
                 now=now,
             )
             event.set_extra(EST_KEY, True)
-        if tokens and profile_id:
+        if tokens and profile_id and not is_error:
             settings = self.settings()
             day_key = self.plugin.ledger.day_key(now)
             switched = self.rotations.record_tokens(
@@ -518,8 +522,7 @@ class Router:
                     profile_name=profile_name,
                 )
 
-        role = str(getattr(response, "role", "") or "")
-        if role == "err":
+        if is_error:
             text = _response_text(response) or "error"
             self.plugin.ledger.record_failure(
                 provider_id,
@@ -543,6 +546,16 @@ class Router:
             )
         else:
             self.plugin.pool.record_success(provider_id, now=now)
+
+    async def on_agent_done(self, event: Any, run_context: Any = None, response: Any = None) -> None:
+        """AstrBot 4.30+ 的 role=err 不走 OnLLMResponseEvent，只在这里补记失败。"""
+        if not self.plugin.enabled:
+            return
+        if str(getattr(response, "role", "") or "") != "err":
+            return
+        if event.get_extra(RESPONSE_KEY):
+            return
+        await self.on_llm_response(event, response)
 
     # ── 面板用：所有配置文件的轮换现状 ────────────────────────────
     def profiles_snapshot(self, now: Optional[float] = None) -> List[Dict[str, Any]]:

@@ -98,6 +98,54 @@ def test_legacy_ledger_without_profiles_still_works(tmp_path):
     assert snap["total_requests"] == 2 and snap["profiles"] == []
 
 
+def test_backfill_is_idempotent_across_restart_with_watermark(tmp_path):
+    day = _ts(2026, 12, 14, 12, 0)
+    led = Ledger(tmp_path, reset_hour=0)
+    led.begin(now=day)
+    before = {
+        "provider_id": "a", "model": "m1", "in_other": 5, "out": 3,
+        "created_at": day - 100, "status": "completed",
+        "profile_id": "p1", "profile_name": "P1", "bot": "露娜",
+    }
+    assert led.backfill([before], now=day) == 1
+    led.record_request("a", model="m1", bot="露娜", profile_id="p1", profile_name="P1", now=day + 60)
+    led.close(now=day + 120)
+    led2 = Ledger(tmp_path, reset_hour=0)
+    led2.begin(now=day + 300)
+    rows = [
+        before,
+        {"provider_id": "a", "model": "m1", "in_other": 10, "out": 4, "created_at": day + 60, "status": "completed", "profile_id": "p1", "profile_name": "P1", "bot": "露娜"},
+        {"provider_id": "a", "model": "m1", "in_other": 7, "out": 2, "created_at": day + 200, "status": "completed", "profile_id": "p1", "profile_name": "P1", "bot": "露娜"},
+    ]
+    assert led2.backfill(rows, now=day + 300) == 1
+    snap = led2.snapshot(now=day + 300)
+    assert snap["total_requests"] == 3
+    row = [m for m in snap["models"] if m["provider_id"] == "a"][0]
+    assert row["measured_tokens"] == 17
+    # 同一水位下再次补账不应重复累计
+    assert led2.backfill(rows, now=day + 301) == 0
+    row2 = [m for m in led2.snapshot(now=day + 301)["models"] if m["provider_id"] == "a"][0]
+    assert row2["measured_tokens"] == 17 and row2["requests"] == 3
+
+
+def test_backfill_skips_legacy_day_without_watermark(tmp_path):
+    import json
+    day_key = "2026-12-14"
+    path = tmp_path / "ledger" / (day_key + ".json")
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({
+        "day": day_key,
+        "models": {"a": {"model": "m1", "requests": 2, "in_other": 10, "in_cached": 0, "out": 5, "est_tokens": 0, "failures": 0}},
+        "bots": {},
+    }), encoding="utf-8")
+    day = _ts(2026, 12, 14, 12, 0)
+    led = Ledger(tmp_path, reset_hour=0)
+    led.begin(now=day)
+    row = {"provider_id": "a", "model": "m1", "in_other": 5, "out": 3, "created_at": day - 100, "status": "completed"}
+    assert led.backfill([row], now=day) == 0
+    assert led.snapshot(now=day)["total_requests"] == 2
+
+
 def test_prune_removes_old_days(tmp_path):
     led = Ledger(tmp_path, reset_hour=0, keep_days=3)
     old = _ts(2026, 11, 1, 12, 0)

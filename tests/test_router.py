@@ -196,7 +196,7 @@ def test_request_counted_once_and_recorded_with_profile_and_bot(tmp_path):
     profiles = {p["profile_id"]: p for p in snap["profiles"]}
     assert profiles["default"]["name"] == "默认配置文件"
     assert profiles["default"]["requests"] == 1
-    assert "露娜#12345" in profiles["default"]["bots"]
+    assert "露娜" in profiles["default"]["bots"]
 
 
 def test_usage_attributed_to_chosen_model_and_profile(tmp_path):
@@ -280,3 +280,53 @@ def test_profile_config_change_is_followed_next_request(tmp_path):
     e2 = FakeEvent()
     asyncio.run(router.on_event(e2))
     assert e2.get_extra("selected_provider") == "c"
+
+
+def test_bot_key_uses_platform_id_only(tmp_path):
+    from relay.router import bot_of
+
+    assert bot_of(FakeEvent()) == "露娜"
+
+
+def test_agent_done_error_records_failure_once_and_skips_estimate(tmp_path):
+    import asyncio
+
+    plugin, router = build(tmp_path)
+    event = FakeEvent()
+    _make_request(router, event)
+    picked = event.get_extra("selected_provider")
+    resp = SimpleNamespace(role="err", completion_text="429 too many requests", usage=None)
+    asyncio.run(router.on_agent_done(event, None, resp))
+    asyncio.run(router.on_llm_response(event, resp))
+    snap = plugin.ledger.snapshot()
+    row = [m for m in snap["models"] if m["provider_id"] == picked][0]
+    assert row["failures"] == 1
+    assert row["est_tokens"] == 0
+    assert plugin.pool.slots[picked].cooldown_until > 0
+
+
+def test_duplicate_llm_response_is_ignored(tmp_path):
+    import asyncio
+
+    plugin, router = build(tmp_path)
+    event = FakeEvent()
+    _make_request(router, event)
+    resp = SimpleNamespace(role="assistant", usage=SimpleNamespace(input_other=10, input_cached=5, output=7))
+    asyncio.run(router.on_llm_response(event, resp))
+    asyncio.run(router.on_llm_response(event, resp))
+    snap = plugin.ledger.snapshot()
+    row = [m for m in snap["models"] if m["provider_id"] == "a"][0]
+    assert row["requests"] == 1 and row["measured_tokens"] == 22
+
+
+def test_agent_done_ignores_normal_response(tmp_path):
+    import asyncio
+
+    plugin, router = build(tmp_path)
+    event = FakeEvent()
+    _make_request(router, event)
+    resp = SimpleNamespace(role="assistant", usage=SimpleNamespace(input_other=10, input_cached=5, output=7))
+    asyncio.run(router.on_agent_done(event, None, resp))
+    snap = plugin.ledger.snapshot()
+    row = [m for m in snap["models"] if m["provider_id"] == "a"][0]
+    assert row["measured_tokens"] == 0 and row["est_tokens"] == 0

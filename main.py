@@ -27,6 +27,7 @@ from .relay.state import StateStore
 
 PLUGIN_NAME = "astrbot_plugin_astr_relay"
 DATA_DIR_NAME = "astr_relay"
+_ON_AGENT_DONE = getattr(filter, "on_agent_done", None)
 
 
 class AstrRelayPlugin(Star):
@@ -102,6 +103,12 @@ class AstrRelayPlugin(Star):
     async def terminate(self) -> None:
         task, self._task = self._task, None
         await stop_task(task)
+        ledger = getattr(self, "ledger", None)
+        if ledger is not None:
+            try:
+                ledger.close()
+            except Exception:
+                pass
 
     def _profile_of_umo(self, umo: str):
         if not umo:
@@ -155,7 +162,7 @@ class AstrRelayPlugin(Star):
 
     async def _backfill(self) -> None:
         """只读宿主请求账表（4.30+ chat_request_stats，旧版 provider_stats），
-        并入本插件启动之前的今日数据；只补一次，之后实时记账。"""
+        按持久化活跃水位并入离线期间的今日数据；重复启动不重复计数。"""
         get_db = getattr(self.context, "get_db", None)
         if not callable(get_db):
             return
@@ -232,3 +239,13 @@ class AstrRelayPlugin(Star):
             await self.router.on_llm_response(event, response)
         except Exception as exc:
             logger.warning(f"[astr接力] 归因出错: {exc}")
+
+    if _ON_AGENT_DONE is not None:
+        @_ON_AGENT_DONE()
+        async def on_agent_done(
+            self, event: AstrMessageEvent, run_context: Any = None, response: Any = None
+        ) -> None:
+            try:
+                await self.router.on_agent_done(event, run_context, response)
+            except Exception as exc:
+                logger.warning(f"[astr接力] 失败归因出错: {exc}")

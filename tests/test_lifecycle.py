@@ -95,6 +95,10 @@ def _install_astrbot_stubs():
         def on_llm_response(*_a, **_k):
             return lambda f: f
 
+        @staticmethod
+        def on_agent_done(*_a, **_k):
+            return lambda f: f
+
     event.AstrMessageEvent = AstrMessageEvent
     event.filter = _Filter()
     star = types.ModuleType("astrbot.api.star")
@@ -133,13 +137,23 @@ def test_plugin_terminate_does_not_raise_cancelled_error():
             async def sleeper():
                 await asyncio.sleep(3600)
 
+            assert callable(getattr(mod.AstrRelayPlugin, "on_agent_done", None))
             plugin = object.__new__(mod.AstrRelayPlugin)
             task = asyncio.create_task(sleeper())
             await asyncio.sleep(0)
             plugin._task = task
+
+            class DummyLedger:
+                closed = False
+
+                def close(self):
+                    self.closed = True
+
+            plugin.ledger = DummyLedger()
             await plugin.terminate()
             assert plugin._task is None
             assert task.cancelled()
+            assert plugin.ledger.closed
 
         asyncio.run(scenario())
     finally:

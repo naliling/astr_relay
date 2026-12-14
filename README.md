@@ -4,7 +4,7 @@
 
 > 每个配置文件的主模型与第一个回退模型，按设定规则轮流上场。
 
-![version](https://img.shields.io/badge/version-1.1.2-2f6f7e) ![astrbot](https://img.shields.io/badge/AstrBot-%3E4.27.5-2f6f7e) ![license](https://img.shields.io/badge/license-MIT-2f6f7e) [![repo](https://img.shields.io/badge/GitHub-astr__relay-2f6f7e)](https://github.com/naliling/astr_relay)
+![version](https://img.shields.io/badge/version-1.1.4-2f6f7e) ![astrbot](https://img.shields.io/badge/AstrBot-%3E4.27.5-2f6f7e) ![license](https://img.shields.io/badge/license-MIT-2f6f7e) [![repo](https://img.shields.io/badge/GitHub-astr__relay-2f6f7e)](https://github.com/naliling/astr_relay)
 
 <details>
 <summary><b>安装</b></summary>
@@ -63,7 +63,7 @@ AstrBot 里每个配置文件（Profile）都在「主对话模型 ↔ 回退对
 
 打开插件面板（只读）：
 
-- 打开时播放 3 秒开屏动画（logo + 进度条），2.4 秒起淡出、3 秒移除；系统开启「减少动态效果」时直接显示面板。
+- 打开时播放 3 秒开屏动画（logo 弹入 + 旋转光环 + 进度条），2.4 秒起淡出、3 秒移除，不受系统「减少动态效果」影响；面板各分区的入场过渡动画也始终播放。
 - 顶部：今日请求、实测 token、估算 token、失败数、配置文件数。
 - **配置文件分区**：每个配置文件一块，列出所有配置文件（包含今日零消耗的）。显示主模型与回退第一个、当前接力到的模型、本块已用次数 / 剩余切换次数（或距下次切换时间）、今日按模型的消耗、每个 bot 的消耗分栏，以及该配置文件下的冷却状态。
 - 各对话模型今日用量：全体模型汇总。
@@ -85,6 +85,8 @@ AstrBot 里每个配置文件（Profile）都在「主对话模型 ↔ 回退对
 | `rotate_tokens` | 1000000 | tok 模式：达到多少 Token 后切换 |
 | `rotate_minutes` | 360 | 时分模式：每隔多少分钟切换 |
 | `rotate_days` | 1 | 天模式：每隔多少天切换 |
+
+配置页会按当前 `rotate_mode` 只显示对应的模式参数（`condition`），其余三个模式参数自动隐藏，避免同时展示导致误配。
 
 没有选模型的配置项；模型永远来自当前配置文件的主模型与回退第一个。
 
@@ -110,7 +112,7 @@ AstrBot 里每个配置文件（Profile）都在「主对话模型 ↔ 回退对
 - 某个配置文件显示“主模型 → 回退第一个：无”：该配置文件没有配置回退模型，按单模型运行直到你配置回退。
 - 模型不透传 usage 时，用量记在“估算 token”一列，不混进实测。
 - 宿主关掉了 call_request_hook 时计数会降级，面板会标出来。
-- 启动补账：AstrBot 4.30+ 读取 `chat_request_stats`，旧版回落 `provider_stats`；只补插件启动之前的今日数据，不重复计。
+- 启动补账：AstrBot 4.30+ 读取 `chat_request_stats`，旧版回落 `provider_stats`；按持久化活跃水位只补离线期间的今日数据，重复重启不重复计。
 
 </details>
 

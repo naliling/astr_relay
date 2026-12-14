@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.4] - 2026-12-14
+
+### Fixed
+
+- **面板与 3 秒开屏动画恢复实际播放。** 改动：移除 `views/panel/index.html` 的 `@media (prefers-reduced-motion: reduce)` 规则，不再把 `.anim`、`.intro`、`.intro-inner`、`.intro-logo`、`.intro-ring`、`.intro-bar i` 的 `animation` 设为 `none`；开屏的 logo 弹入、旋转光环、3 秒进度条、2.4 秒淡出和面板分区入场过渡均按原关键帧播放。原因：1.1.3 为解决“没有开屏”只保留了静态遮罩，当系统/浏览器开启「减少动态效果」时整段动画被关闭，表现为“有开头没动画”。理由：面板的开屏与过渡就是该功能的核心呈现，按用户要求始终播放完整动画。边界：仅移除这段动画禁用规则，时间线（2.4 秒淡出、3 秒移除）与只读面板、数据、导出逻辑不变。
+
+### 测试
+
+- 全量 `python -m pytest tests -q`：**63 passed（RAN 63 / FAIL 0 / ERR 0）**。
+- 完整性测试新增断言：面板不含 `prefers-reduced-motion` 与 `animation:none`，保留 introIn/logoPop/spin/introBar 关键帧，防止再次退化成静态遮罩。
+
+## [1.1.3] - 2026-12-14
+
+### Fixed
+
+- **面板数据与「导出 CSV」在真实宿主恢复可用。** 改动：`views/panel/index.html` 通过宿主 bridge 调用的端点统一加 `panel/` 前缀（`panel/overview`、`panel/events`、`panel/export`）。原因：宿主 `PluginViewPage` 把插件名与 endpoint 直接拼成 `/api/v1/plugins/extensions/{pluginName}/{endpoint}`，旧前端传 `overview` 时请求落在 `/overview`，与后端注册的 `/panel/overview` 不匹配，宿主返回“未找到该路由”，面板读取失败，导出按钮即使显示也下载不到文件。理由：后端路由与直接访问路径保持 `/panel/...`，由前端统一前缀，且宿主 bridge 允许带 `/` 的 endpoint。边界：只改前端请求端点；直接访问 `/panel/export` 路径保持不变。
+- **3 秒开屏动画在系统开启「减少动态效果」时也保留展示。** 改动：移除 reduced-motion 媒体查询里的 `.intro{display:none}`，保留 3 秒遮罩，仅关闭装饰动画。原因：旧样式在系统关闭动画时把开屏层彻底隐藏，看起来像没有开屏动画。理由：明确要求 3 秒开屏，减少动态效果应只弱化动效，而不是删除整个开屏入口。边界：不再播放旋转 / 进度条动画，3 秒后仍由原 JS 移除遮罩。
+- **AstrBot 4.30+ 的错误响应重新触发失败计数与 429 冷却。** 改动：`relay/router.py` 新增 `on_agent_done` 处理并加 `RESPONSE_KEY` 去重；`on_llm_response` 对 `role=="err"` 跳过估算 Token；`main.py` 在宿主提供 `filter.on_agent_done` 时注册钩子。原因：4.30.3 原生运行时错误响应只触发 `OnAgentDoneEvent`，不走 `OnLLMResponseEvent`，旧逻辑收不到，失败数恒 0、`quota_guard` 失效。理由：只处理 `role=="err"` 的 AgentDone 补记，普通回复仍由 `OnLLMResponseEvent` 记账；同一事件用 `RESPONSE_KEY` 防重，兼容旧版两条事件都触发的宿主。边界：旧版宿主同时触发时只记一次；错误响应不产生估算 Token，也不触发按 Token 轮换；正常回复仍只由 `OnLLMResponseEvent` 记录用量。
+- **同一天重启、重载、重复补账不再重复累计。** 改动：`relay/ledger.py` 在日账里持久化 `watermark`（最近一次记账或存活的活跃时间），启动补账只合并 `(watermark, started_at)` 之间的宿主行；`terminate()` 关闭时落盘水位；旧 1.1.2 当天账本没有水位时本次跳过补账，避免重复。原因：旧 `backfill` 仅过滤 `created_at >= started_at`，新实例的 `started_at` 晚于上次运行全部实时记录，重载后会把当日宿主行整批再加一遍。理由：用持久化活跃水位区分“上次已实时记账”和“离线期间漏记”；旧账本缺水位，宁可跳过这一次补账也不重复累计。边界：崩溃前最后一条已实时记账但尚未完成写入水位的请求行，极端情况下仍可能被补账一次；当天正常停止 / 重载按 `terminate()` 写水位精确衔接。新增 `watermark` 字段只写入当日 ledger JSON，不改变已有统计字段与 30 天清理规则；旧账本不需要手工迁移。
+- **补账与实时的 Bot 统计统一。** 改动：`router.bot_of()` 统一返回平台实例配置 id（如 `露娜`），不再拼接 `#self_id`。原因：补账从 `umo` 只拿得到 `platform_id`，实时路径返回 `露娜#12345`，同一个 bot 被拆成两栏。理由：umo 首段与事件 `get_platform_id()` 一致，统一口径后两路数据合并。边界：平台 id 缺失时才退回 `self_id`；不改变 bot 配置本身。
+
+### Changed
+
+- **配置页只显示当前轮换模式对应的参数。** 改动：`_conf_schema.json` 给 `rotate_count`、`rotate_tokens`、`rotate_minutes`、`rotate_days` 分别加 `condition`，值分别为 `{"rotate_mode":"count"}`、`{"rotate_mode":"tokens"}`、`{"rotate_mode":"time"}`、`{"rotate_mode":"day"}`。原因：四个模式参数同时展示会让用户误以为需要同时配置。理由：AstrBot 4.30.3 配置表单原生支持字段级 `condition`，按 `rotate_mode` 动态显示当前项。边界：所有键名、默认值、范围保持不变，旧配置自动可用；条件只影响表单显示，不读取或改写已保存的值。
+- **插件支持平台只显示 OneBot。** 改动：`metadata.yaml` 的 `support_platforms` 仅保留 `aiocqhttp`，移除 `qq_official`。原因：显示 QQ 官方会让用户以为插件局限或需要官方机器人平台。理由：本次只展示 OneBot；插件实际按对话模型轮换，不限制其他平台使用。边界：仅元数据展示变化，不改变运行逻辑。
+
+### 测试
+
+- 全量 `python -m pytest tests -q`：**63 passed（RAN 63 / FAIL 0 / ERR 0）**。
+- 新增回归：ledger 水位重启幂等与旧账本跳过补账；面板 / 配置 / 版本 / 平台元数据 / 钩子接线静态断言；错误响应经 `on_agent_done` 只记一次且不写估算 Token、重复 `on_llm_response` 不重复记账、bot 键统一、生命周期注册与停用 close。
+
 ## [1.1.2] - 2026-12-14
 
 ### Fixed

@@ -126,7 +126,6 @@ button.ghost:hover{color:var(--ink);border-color:var(--accent)}
 .anim{animation:rise .24s ease-out both}
 .d1{animation-delay:.06s}.d2{animation-delay:.12s}.d3{animation-delay:.18s}
 @keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
-@media (prefers-reduced-motion: reduce){.anim{animation:none}.intro{display:none}.intro-inner,.intro-logo,.intro-ring,.intro-bar i{animation:none}}
 @media (max-width:820px){.strip{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:14px}.stat:nth-child(odd){border-left:0}}
 </style>
 </head>
@@ -186,7 +185,7 @@ button.ghost:hover{color:var(--ink);border-color:var(--accent)}
       return unwrap(await r.json());
     }
     if (typeof bridge.ready === "function") { try { await bridge.ready(); } catch(e){} }
-    return unwrap(await bridge.apiGet(path, {}));
+    return unwrap(await bridge.apiGet("panel/" + path, {}));
   }
   function fmt(n){
     n = Number(n || 0);
@@ -326,7 +325,7 @@ button.ghost:hover{color:var(--ink);border-color:var(--accent)}
     try {
       if (bridge && typeof bridge.download === "function") {
         if (typeof bridge.ready === "function") { try { await bridge.ready(); } catch(e){} }
-        await bridge.download("export", {}, filename);
+        await bridge.download("panel/export", {}, filename);
         return;
       }
       var r = await fetch("/api/v1/plugins/extensions/astrbot_plugin_astr_relay/panel/export", {credentials:"include"});

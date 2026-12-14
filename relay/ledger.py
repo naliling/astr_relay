@@ -4,7 +4,7 @@
 同时维护全局模型汇总（兼容旧版）、全局按 bot 分栏、以及按配置文件分栏
 （profile_id -> name/models/bots）。跨天按 reset_hour 切；
 估算 token 单独一列，不混进实测。宿主 provider_stats / chat_request_stats 只读
-用于启动补账，只补本插件启动之前的今日数据，不重复计。
+用于启动补账，按持久化活跃水位只补离线期间的今日数据，重复重启不重复计。
 """
 
 from __future__ import annotations
@@ -47,6 +47,7 @@ class Ledger:
         self._day = ""
         self._data: Dict[str, Any] = {}
         self.started_at = 0.0
+        self._backfill_floor = 0.0
         try:
             self.root.mkdir(parents=True, exist_ok=True)
         except Exception:
@@ -66,13 +67,50 @@ class Ledger:
     def day_key(self, ts: Optional[float] = None) -> str:
         return time.strftime("%Y-%m-%d", time.localtime(self.day_start(ts)))
 
+    @staticmethod
+    def _data_has_accounting(data: Dict[str, Any]) -> bool:
+        def row_used(row: Any) -> bool:
+            return isinstance(row, dict) and any(
+                int(row.get(k, 0) or 0) > 0
+                for k in ("requests", "in_other", "in_cached", "out", "est_tokens", "failures")
+            )
+        if any(row_used(row) for row in (data.get("models") or {}).values()):
+            return True
+        for bot in (data.get("bots") or {}).values():
+            if isinstance(bot, dict) and any(
+                row_used(row) for row in (bot.get("models") or {}).values()
+            ):
+                return True
+        for profile in (data.get("profiles") or {}).values():
+            if not isinstance(profile, dict):
+                continue
+            if any(row_used(row) for row in (profile.get("models") or {}).values()):
+                return True
+            for bot in (profile.get("bots") or {}).values():
+                if isinstance(bot, dict) and any(
+                    row_used(row) for row in (bot.get("models") or {}).values()
+                ):
+                    return True
+        return False
+
     def begin(self, now: Optional[float] = None) -> str:
         """插件启动或日切时调用：载入当日账，返回日键。"""
         now = self._clock() if now is None else now
         if not self.started_at:
             self.started_at = now
         day = self.day_key(now)
-        self._load(day)
+        data = self._load(day)
+        try:
+            watermark = float(data.get("watermark") or 0.0)
+        except Exception:
+            watermark = 0.0
+        if watermark > 0:
+            self._backfill_floor = watermark
+        elif self._data_has_accounting(data):
+            # v1.1.2 及更早的账本没有水位，无法分辨哪些行已实时记过；本次跳过补账避免重复。
+            self._backfill_floor = self.started_at
+        else:
+            self._backfill_floor = 0.0
         return day
 
     # ── 载入 ──────────────────────────────────────────────────────
@@ -197,6 +235,7 @@ class Ledger:
                     "requests",
                     1,
                 )
+        self._advance_watermark(now)
         self._flush()
 
     def record_usage(
@@ -230,6 +269,7 @@ class Ledger:
             self._add(row, "in_other", input_other)
             self._add(row, "in_cached", input_cached)
             self._add(row, "out", output)
+        self._advance_watermark(now)
         self._flush()
         return int(input_other) + int(input_cached) + int(output)
 
@@ -264,6 +304,7 @@ class Ledger:
                 )
         for row in targets:
             self._add(row, "est_tokens", tokens)
+        self._advance_watermark(now)
         self._flush()
         return tokens
 
@@ -293,7 +334,19 @@ class Ledger:
                 )
         for row in targets:
             self._add(row, "failures", 1)
+        self._advance_watermark(now)
         self._flush()
+
+    def _advance_watermark(self, now: Optional[float]) -> None:
+        if not self._day:
+            return
+        ts = self._clock() if now is None else float(now)
+        try:
+            current = float(self._data.get("watermark") or 0.0)
+        except Exception:
+            current = 0.0
+        if ts > current:
+            self._data["watermark"] = ts
 
     # ── 补账 ──────────────────────────────────────────────────────
     @staticmethod
@@ -304,17 +357,24 @@ class Ledger:
         return text in FAIL_STATUS or text not in ("completed", "success", "ok", "done", "finished")
 
     def backfill(self, rows: Iterable[Dict[str, Any]], *, now: Optional[float] = None) -> int:
-        """并入宿主记录里本插件启动之前的今日数据；只读宿主表。"""
+        """并入宿主记录里离线期间（水位之后、本次启动之前）的今日数据；只读宿主表。"""
         now = self._clock() if now is None else now
         day = self.day_key(now)
+        self._bucket(day)
         cutoff = self.started_at or now
+        floor = min(self._backfill_floor or 0.0, cutoff)
         merged = 0
         for item in rows:
             provider_id = str(item.get("provider_id") or "")
             if not provider_id:
                 continue
-            created = float(item.get("created_at") or 0.0)
+            try:
+                created = float(item.get("created_at") or 0.0)
+            except Exception:
+                created = 0.0
             if created and created >= cutoff:
+                continue
+            if floor > 0 and (not created or created <= floor):
                 continue
             model = str(item.get("model") or "")
             bot = str(item.get("bot") or "")
@@ -358,7 +418,15 @@ class Ledger:
             if failed:
                 self._add(row, "failures", 1)
             merged += 1
-        if merged:
+        try:
+            current_watermark = float(self._data.get("watermark") or 0.0)
+        except Exception:
+            current_watermark = 0.0
+        advanced = cutoff > current_watermark
+        if advanced:
+            self._data["watermark"] = cutoff
+        self._backfill_floor = max(self._backfill_floor, cutoff)
+        if merged or advanced:
             self._flush()
         return merged
 
@@ -460,6 +528,13 @@ class Ledger:
                     tmp.unlink()
             except Exception:
                 pass
+
+    def close(self, *, now: Optional[float] = None) -> None:
+        """插件停用/重载前记录活跃水位并落盘，下次启动只补离线期间的宿主行。"""
+        if not self._day:
+            return
+        self._advance_watermark(now)
+        self._flush()
 
     def prune(self, *, now: Optional[float] = None) -> int:
         now = self._clock() if now is None else now
