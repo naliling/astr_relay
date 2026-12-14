@@ -11,7 +11,7 @@ def test_version_consistency():
     assert "version: " + relay.__version__ in meta
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "## [" + relay.__version__ + "]" in changelog
-    assert relay.__version__ == "1.1.1"
+    assert relay.__version__ == "1.1.2"
 
 
 def test_config_has_four_modes_and_no_model_selection():

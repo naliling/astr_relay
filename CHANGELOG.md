@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-14
+
+### Fixed
+
+- **卸载、重载、覆盖安装插件不再报 500 `Internal server error`，修掉“旧版删不掉、新版装不上”的死锁。** 改动：`terminate()` 改为调用新增的 `relay/lifecycle.py::stop_task()`——先把 `_task` 取走并把 `self._task` 置 `None`，再 `cancel()` 并 `await`，显式捕获 `asyncio.CancelledError`（同时保留对普通异常的处理）。原因：Python 3.12 的 `asyncio.CancelledError` 继承自 `BaseException`，旧的 `except Exception: pass` 抓不到 `await self._task` 抛出的取消异常，它从 `terminate()` 冒到宿主 `star_manager._terminate_plugin()`，把当前 dashboard 请求的任务一并取消；Starlette 中间件随后抛 `RuntimeError: No response returned.`，被 dashboard 兜底成 500 `Internal server error`。宿主卸载、重载、覆盖安装插件都会先调用 `terminate()`，所以表现为 0.1.0 卸载不掉、1.1.1 上传安装失败并回滚。理由：取消的是插件自己的巡检任务，取消结果本身就是正常收尾，应当吞掉；`_task` 在 `await` 前清空，重复调用也安全。边界：只改 `terminate()` 的收尾行为，不影响巡检、选模型与面板；未创建过后台任务时 `stop_task(None)` 直接返回。
+
+### 测试
+
+- 全量 `python -m pytest tests -q`：**56 passed（RAN 56 / FAIL 0 / ERR 0）**。
+- 新增 `tests/test_lifecycle.py` 5 条：取消中的任务不再向外抛 `CancelledError`、`None` 任务直接返回、已结束任务/子任务抛普通异常时正常收尾、子任务自己吞取消并返回时正常收尾、真实 `AstrRelayPlugin.terminate()` 干净返回且 `_task` 归零。
+
 ## [1.1.1] - 2026-12-14
 
 ### Added

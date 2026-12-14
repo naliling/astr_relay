@@ -19,7 +19,7 @@ desc: |
   它只决定一件事：这一次对话请求由哪个已配置的对话模型来回答。语音、识图、向量、上下文压缩一概不碰，
   不改 AstrBot 的设置，也不写别的插件的数据。装上即用，不需要任何指令；停用时立刻回到你原来的模型。
   配置项里没有选模型的项。
-version: 1.1.1
+version: 1.1.2
 author: 娜莉灵
 repo: https://github.com/naliling/astr_relay
 astrbot_version: ">4.27.5"

@@ -19,6 +19,7 @@ from astrbot.api.star import Context, Star
 
 from .relay import __version__
 from .relay.ledger import Ledger
+from .relay.lifecycle import stop_task
 from .relay.panel import PanelApi
 from .relay.policy import ProfileRotations, ProviderCatalog
 from .relay.router import Router, SYNC_INTERVAL
@@ -99,13 +100,8 @@ class AstrRelayPlugin(Star):
         self._task = asyncio.create_task(self._loop())
 
     async def terminate(self) -> None:
-        if self._task is not None:
-            self._task.cancel()
-            try:
-                await self._task
-            except Exception:
-                pass
-            self._task = None
+        task, self._task = self._task, None
+        await stop_task(task)
 
     def _profile_of_umo(self, umo: str):
         if not umo:

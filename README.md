@@ -4,7 +4,7 @@
 
 > 每个配置文件的主模型与第一个回退模型，按设定规则轮流上场。
 
-![version](https://img.shields.io/badge/version-1.1.1-2f6f7e) ![astrbot](https://img.shields.io/badge/AstrBot-%3E4.27.5-2f6f7e) ![license](https://img.shields.io/badge/license-MIT-2f6f7e) [![repo](https://img.shields.io/badge/GitHub-astr__relay-2f6f7e)](https://github.com/naliling/astr_relay)
+![version](https://img.shields.io/badge/version-1.1.2-2f6f7e) ![astrbot](https://img.shields.io/badge/AstrBot-%3E4.27.5-2f6f7e) ![license](https://img.shields.io/badge/license-MIT-2f6f7e) [![repo](https://img.shields.io/badge/GitHub-astr__relay-2f6f7e)](https://github.com/naliling/astr_relay)
 
 <details>
 <summary><b>安装</b></summary>
