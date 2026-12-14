@@ -1,9 +1,10 @@
-"""按“对话模型”记账：唯一主维度是 provider_id。
+"""按“配置文件 × bot × 对话模型”记账。
 
 口径：请求数、输入未缓存 / 缓存 token、输出 token、失败数按模型分桶；
-另外按 bot 账号分栏（池子共用，账分得清）。跨天按 reset_hour 切；
-估算 token 单独一列，不混进实测。宿主 provider_stats 表只读用于启动补账，
-补的是本插件启动之前的今日数据（之后的行由实时记账负责，不重复计）。
+同时维护全局模型汇总（兼容旧版）、全局按 bot 分栏、以及按配置文件分栏
+（profile_id -> name/models/bots）。跨天按 reset_hour 切；
+估算 token 单独一列，不混进实测。宿主 provider_stats / chat_request_stats 只读
+用于启动补账，只补本插件启动之前的今日数据，不重复计。
 """
 
 from __future__ import annotations
@@ -25,10 +26,11 @@ EMPTY_ROW = {
     "est_tokens": 0,
     "failures": 0,
 }
+FAIL_STATUS = ("error", "failed", "fail", "aborted")
 
 
 class Ledger:
-    """一个自然日（按 reset_hour 切）一张账，按模型与 bot 分桶。"""
+    """一个自然日（按 reset_hour 切）一张账，按配置文件 / 模型 / bot 分桶。"""
 
     def __init__(
         self,
@@ -92,6 +94,8 @@ class Ledger:
             data["models"] = {}
         if not isinstance(data.get("bots"), dict):
             data["bots"] = {}
+        if not isinstance(data.get("profiles"), dict):
+            data["profiles"] = {}
         self._day = day
         self._data = data
         return data
@@ -123,6 +127,43 @@ class Ledger:
             bot_bucket["models"] = {}
         return self._ensure(bot_bucket["models"], provider_id, model)
 
+    def _profile_bucket(
+        self, profile_id: str, profile_name: str, day: Optional[str] = None
+    ) -> Dict[str, Any]:
+        bucket = self._bucket(day)
+        entry = bucket["profiles"].setdefault(
+            profile_id,
+            {"name": profile_name or profile_id, "models": {}, "bots": {}},
+        )
+        if not isinstance(entry.get("models"), dict):
+            entry["models"] = {}
+        if not isinstance(entry.get("bots"), dict):
+            entry["bots"] = {}
+        if profile_name:
+            entry["name"] = profile_name
+        return entry
+
+    def _profile_model(
+        self, profile_id: str, profile_name: str, provider_id: str, model: str, day=None
+    ) -> Dict[str, Any]:
+        entry = self._profile_bucket(profile_id, profile_name, day)
+        return self._ensure(entry["models"], provider_id, model)
+
+    def _profile_bot_model(
+        self,
+        profile_id: str,
+        profile_name: str,
+        bot: str,
+        provider_id: str,
+        model: str,
+        day=None,
+    ) -> Dict[str, Any]:
+        entry = self._profile_bucket(profile_id, profile_name, day)
+        bot_bucket = entry["bots"].setdefault(bot, {"models": {}})
+        if not isinstance(bot_bucket.get("models"), dict):
+            bot_bucket["models"] = {}
+        return self._ensure(bot_bucket["models"], provider_id, model)
+
     @staticmethod
     def _add(row: Dict[str, Any], key: str, value: int) -> None:
         row[key] = int(row.get(key, 0)) + max(0, int(value))
@@ -134,12 +175,28 @@ class Ledger:
         *,
         model: str = "",
         bot: str = "",
+        profile_id: str = "",
+        profile_name: str = "",
         now: Optional[float] = None,
     ) -> None:
         day = self.day_key(now)
         self._add(self._model(provider_id, model, day), "requests", 1)
         if bot:
             self._add(self._bot_model(bot, provider_id, model, day), "requests", 1)
+        if profile_id:
+            self._add(
+                self._profile_model(profile_id, profile_name, provider_id, model, day),
+                "requests",
+                1,
+            )
+            if bot:
+                self._add(
+                    self._profile_bot_model(
+                        profile_id, profile_name, bot, provider_id, model, day
+                    ),
+                    "requests",
+                    1,
+                )
         self._flush()
 
     def record_usage(
@@ -151,17 +208,28 @@ class Ledger:
         output: int = 0,
         model: str = "",
         bot: str = "",
+        profile_id: str = "",
+        profile_name: str = "",
         now: Optional[float] = None,
     ) -> int:
         day = self.day_key(now)
-        self._add(self._model(provider_id, model, day), "in_other", input_other)
-        self._add(self._model(provider_id, model, day), "in_cached", input_cached)
-        self._add(self._model(provider_id, model, day), "out", output)
+        targets = [self._model(provider_id, model, day)]
         if bot:
-            bot_row = self._bot_model(bot, provider_id, model, day)
-            self._add(bot_row, "in_other", input_other)
-            self._add(bot_row, "in_cached", input_cached)
-            self._add(bot_row, "out", output)
+            targets.append(self._bot_model(bot, provider_id, model, day))
+        if profile_id:
+            targets.append(
+                self._profile_model(profile_id, profile_name, provider_id, model, day)
+            )
+            if bot:
+                targets.append(
+                    self._profile_bot_model(
+                        profile_id, profile_name, bot, provider_id, model, day
+                    )
+                )
+        for row in targets:
+            self._add(row, "in_other", input_other)
+            self._add(row, "in_cached", input_cached)
+            self._add(row, "out", output)
         self._flush()
         return int(input_other) + int(input_cached) + int(output)
 
@@ -172,6 +240,8 @@ class Ledger:
         chars: int,
         model: str = "",
         bot: str = "",
+        profile_id: str = "",
+        profile_name: str = "",
         now: Optional[float] = None,
     ) -> int:
         """模型不透传 usage 时的估算，单独一列，绝不混进实测总数。"""
@@ -179,9 +249,21 @@ class Ledger:
         if tokens <= 0:
             return 0
         day = self.day_key(now)
-        self._add(self._model(provider_id, model, day), "est_tokens", tokens)
+        targets = [self._model(provider_id, model, day)]
         if bot:
-            self._add(self._bot_model(bot, provider_id, model, day), "est_tokens", tokens)
+            targets.append(self._bot_model(bot, provider_id, model, day))
+        if profile_id:
+            targets.append(
+                self._profile_model(profile_id, profile_name, provider_id, model, day)
+            )
+            if bot:
+                targets.append(
+                    self._profile_bot_model(
+                        profile_id, profile_name, bot, provider_id, model, day
+                    )
+                )
+        for row in targets:
+            self._add(row, "est_tokens", tokens)
         self._flush()
         return tokens
 
@@ -191,17 +273,38 @@ class Ledger:
         *,
         model: str = "",
         bot: str = "",
+        profile_id: str = "",
+        profile_name: str = "",
         now: Optional[float] = None,
     ) -> None:
         day = self.day_key(now)
-        self._add(self._model(provider_id, model, day), "failures", 1)
+        targets = [self._model(provider_id, model, day)]
         if bot:
-            self._add(self._bot_model(bot, provider_id, model, day), "failures", 1)
+            targets.append(self._bot_model(bot, provider_id, model, day))
+        if profile_id:
+            targets.append(
+                self._profile_model(profile_id, profile_name, provider_id, model, day)
+            )
+            if bot:
+                targets.append(
+                    self._profile_bot_model(
+                        profile_id, profile_name, bot, provider_id, model, day
+                    )
+                )
+        for row in targets:
+            self._add(row, "failures", 1)
         self._flush()
 
     # ── 补账 ──────────────────────────────────────────────────────
+    @staticmethod
+    def _is_failure(status: Any) -> bool:
+        text = str(status or "").strip().lower()
+        if not text:
+            return False
+        return text in FAIL_STATUS or text not in ("completed", "success", "ok", "done", "finished")
+
     def backfill(self, rows: Iterable[Dict[str, Any]], *, now: Optional[float] = None) -> int:
-        """并入宿主 provider_stats 里本插件启动之前的今日数据；只读那张表。"""
+        """并入宿主记录里本插件启动之前的今日数据；只读宿主表。"""
         now = self._clock() if now is None else now
         day = self.day_key(now)
         cutoff = self.started_at or now
@@ -213,12 +316,46 @@ class Ledger:
             created = float(item.get("created_at") or 0.0)
             if created and created >= cutoff:
                 continue
-            row = self._model(provider_id, str(item.get("model") or ""), day)
+            model = str(item.get("model") or "")
+            bot = str(item.get("bot") or "")
+            profile_id = str(item.get("profile_id") or "")
+            profile_name = str(item.get("profile_name") or "")
+            io = int(item.get("in_other", 0) or 0)
+            ic = int(item.get("in_cached", 0) or 0)
+            out = int(item.get("out", 0) or 0)
+            failed = self._is_failure(item.get("status"))
+            row = self._model(provider_id, model, day)
             self._add(row, "requests", 1)
-            self._add(row, "in_other", int(item.get("in_other", 0) or 0))
-            self._add(row, "in_cached", int(item.get("in_cached", 0) or 0))
-            self._add(row, "out", int(item.get("out", 0) or 0))
-            if str(item.get("status") or "") == "error":
+            self._add(row, "in_other", io)
+            self._add(row, "in_cached", ic)
+            self._add(row, "out", out)
+            if bot:
+                brow = self._bot_model(bot, provider_id, model, day)
+                self._add(brow, "requests", 1)
+                self._add(brow, "in_other", io)
+                self._add(brow, "in_cached", ic)
+                self._add(brow, "out", out)
+                if failed:
+                    self._add(brow, "failures", 1)
+            if profile_id:
+                prow = self._profile_model(profile_id, profile_name, provider_id, model, day)
+                self._add(prow, "requests", 1)
+                self._add(prow, "in_other", io)
+                self._add(prow, "in_cached", ic)
+                self._add(prow, "out", out)
+                if bot:
+                    pbrow = self._profile_bot_model(
+                        profile_id, profile_name, bot, provider_id, model, day
+                    )
+                    self._add(pbrow, "requests", 1)
+                    self._add(pbrow, "in_other", io)
+                    self._add(pbrow, "in_cached", ic)
+                    self._add(pbrow, "out", out)
+                    if failed:
+                        self._add(pbrow, "failures", 1)
+                if failed:
+                    self._add(prow, "failures", 1)
+            if failed:
                 self._add(row, "failures", 1)
             merged += 1
         if merged:
@@ -226,44 +363,82 @@ class Ledger:
         return merged
 
     # ── 输出 ──────────────────────────────────────────────────────
-    def snapshot(self, *, now: Optional[float] = None) -> Dict[str, Any]:
-        day = self.day_key(now)
-        bucket = self._bucket(day)
-        models: List[Dict[str, Any]] = []
+    @staticmethod
+    def _summarize_models(models: Dict[str, Any]) -> Dict[str, Any]:
+        rows: List[Dict[str, Any]] = []
         total_tokens = 0
         total_requests = 0
         total_est = 0
         total_failures = 0
-        for pid, row in (bucket.get("models") or {}).items():
-            measured = int(row.get("in_other", 0)) + int(row.get("in_cached", 0)) + int(row.get("out", 0))
+        for pid, row in (models or {}).items():
+            if not isinstance(row, dict):
+                continue
+            measured = (
+                int(row.get("in_other", 0))
+                + int(row.get("in_cached", 0))
+                + int(row.get("out", 0))
+            )
             estimated = int(row.get("est_tokens", 0))
+            requests = int(row.get("requests", 0))
+            failures = int(row.get("failures", 0))
             total_tokens += measured
             total_est += estimated
-            total_requests += int(row.get("requests", 0))
-            total_failures += int(row.get("failures", 0))
-            models.append(
+            total_requests += requests
+            total_failures += failures
+            rows.append(
                 {
                     "provider_id": pid,
                     "model": row.get("model", ""),
-                    "requests": int(row.get("requests", 0)),
+                    "requests": requests,
                     "in_other": int(row.get("in_other", 0)),
                     "in_cached": int(row.get("in_cached", 0)),
                     "out": int(row.get("out", 0)),
                     "measured_tokens": measured,
                     "est_tokens": estimated,
-                    "failures": int(row.get("failures", 0)),
+                    "failures": failures,
                 }
             )
-        models.sort(key=lambda r: r["measured_tokens"], reverse=True)
+        rows.sort(key=lambda r: r["measured_tokens"], reverse=True)
         return {
-            "day": day,
-            "reset_hour": self.reset_hour,
+            "models": rows,
             "total_tokens": total_tokens,
             "total_requests": total_requests,
             "total_est_tokens": total_est,
             "total_failures": total_failures,
-            "models": models,
+        }
+
+    def snapshot(self, *, now: Optional[float] = None) -> Dict[str, Any]:
+        day = self.day_key(now)
+        bucket = self._bucket(day)
+        summary = self._summarize_models(bucket.get("models") or {})
+        profiles: List[Dict[str, Any]] = []
+        for profile_id, entry in (bucket.get("profiles") or {}).items():
+            if not isinstance(entry, dict):
+                continue
+            psummary = self._summarize_models(entry.get("models") or {})
+            profiles.append(
+                {
+                    "profile_id": profile_id,
+                    "name": entry.get("name") or (profile_id or "未记录配置文件（旧数据）"),
+                    "requests": psummary["total_requests"],
+                    "measured_tokens": psummary["total_tokens"],
+                    "est_tokens": psummary["total_est_tokens"],
+                    "failures": psummary["total_failures"],
+                    "models": psummary["models"],
+                    "bots": entry.get("bots") or {},
+                }
+            )
+        profiles.sort(key=lambda p: p["name"])
+        return {
+            "day": day,
+            "reset_hour": self.reset_hour,
+            "total_tokens": summary["total_tokens"],
+            "total_requests": summary["total_requests"],
+            "total_est_tokens": summary["total_est_tokens"],
+            "total_failures": summary["total_failures"],
+            "models": summary["models"],
             "bots": bucket.get("bots") or {},
+            "profiles": profiles,
         }
 
     # ── 落盘与清理 ────────────────────────────────────────────────

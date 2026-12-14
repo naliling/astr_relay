@@ -1,10 +1,15 @@
-"""模型池的自动分工与轮换。
+"""每个配置文件的对话模型池与四种轮换模式。
 
-三条硬约束（来自需求，不是偏好）：
+模式：
+- tokens（tok）：当前模型在本轮累计消耗达到阈值后切换下一个模型
+- count（次）：当前模型连续服务达到次数后切换下一个模型（默认 25 次）
+- time（时分）：每 N 分钟切换一次（默认 360 = 6 小时），按日切时刻对齐
+- day（天）：每 N 天切换一次（默认 1 天）
 
-1. 配置里没有任何“选模型”的项：池子从宿主已配置的 chat provider 自动发现。
-2. 统计与选择以“对话模型”为唯一主维度。
-3. 份额必须收敛，且等额时严格交替：赤字轮换 + 宿主顺序游标。
+池子固定为 [主对话模型, 回退对话模型的第一个]，来回循环；
+主模型留空时取宿主第一个 chat 模型；回退第一个为空或与主模型相同时退化成单模型。
+配置从宿主配置文件解析（兼容 4.30 agent / 4.29 agent_runner / 旧版 provider_settings），
+插件配置里没有任何选模型的项。
 
 本模块不 import astrbot：宿主对象按鸭子类型读取，单测可以直接喂假对象。
 """
@@ -13,11 +18,23 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from datetime import date
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 CHAT_PROVIDER_TYPE = "chat_completion"
+MODES = ("tokens", "count", "time", "day")
+MODE_LABELS = {
+    "tokens": "按 Token",
+    "count": "按次",
+    "time": "按时分",
+    "day": "按天",
+}
+DEFAULT_MODE = "count"
+DEFAULT_COUNT = 25
+DEFAULT_TOKENS = 1_000_000
+DEFAULT_MINUTES = 360
+DEFAULT_DAYS = 1
 
-#: 配额类错误关键词：命中即立刻冷却，不等连续失败计数。
 QUOTA_HINTS = (
     "429",
     "quota",
@@ -32,6 +49,7 @@ QUOTA_HINTS = (
 )
 
 
+# ── 宿主默认配置读取 ──────────────────────────────────────────────
 def _cfg(provider: Any) -> Dict[str, Any]:
     cfg = getattr(provider, "provider_config", None)
     return cfg if isinstance(cfg, dict) else {}
@@ -68,8 +86,7 @@ def describe_provider(provider: Any) -> Optional[Dict[str, Any]]:
         if isinstance(model_cfg, dict):
             model = str(model_cfg.get("model", "") or "")
 
-    # 与宿主 astr_main_agent.providers.supports_modality 完全一致：
-    # 空列表是历史迁移的“未配置”，按支持处理。
+    # 与宿主 supports_modality 一致：空列表是历史迁移的“未配置”，按支持处理。
     modalities = cfg.get("modalities", None)
     supports_image = modalities == [] or (
         isinstance(modalities, list) and "image" in modalities
@@ -89,33 +106,94 @@ def describe_provider(provider: Any) -> Optional[Dict[str, Any]]:
     }
 
 
+def read_profile_models(config: Any) -> Tuple[str, List[str]]:
+    """从宿主配置文件里取主对话模型与回退对话模型列表（兼容三代键位）。"""
+    if not isinstance(config, dict):
+        return "", []
+    for container_key in ("agent", "agent_runner"):
+        container = config.get(container_key)
+        if isinstance(container, dict):
+            inner = container.get("config")
+            if isinstance(inner, dict):
+                model = inner.get("model")
+                if isinstance(model, dict) and (
+                    "provider_id" in model or "fallback_provider_ids" in model
+                ):
+                    main = str(model.get("provider_id") or "")
+                    fb = model.get("fallback_provider_ids") or []
+                    fallbacks = [str(x) for x in fb if x] if isinstance(fb, list) else []
+                    return main, fallbacks
+    ps = config.get("provider_settings")
+    if isinstance(ps, dict) and (
+        "default_provider_id" in ps or "fallback_chat_models" in ps
+    ):
+        main = str(ps.get("default_provider_id") or "")
+        fb = ps.get("fallback_chat_models") or []
+        fallbacks = [str(x) for x in fb if x] if isinstance(fb, list) else []
+        return main, fallbacks
+    return "", []
+
+
+def pool_ids(main: str, fallbacks: Sequence[str], default_id: str = "") -> List[str]:
+    """池子：[主对话模型, 回退对话模型的第一个]，去重。"""
+    ids: List[str] = []
+    primary = str(main or "") or str(default_id or "")
+    if primary:
+        ids.append(primary)
+    if fallbacks:
+        first = str(fallbacks[0] or "")
+        if first and first not in ids:
+            ids.append(first)
+    return ids
+
+
+def rotation_settings(config: Any) -> Dict[str, Any]:
+    """从插件配置里读四模式轮换参数；越界值收敛到合法区间。"""
+    cfg = config if isinstance(config, dict) else {}
+
+    def _int(key: str, default: int, lo: int, hi: int) -> int:
+        try:
+            value = int(cfg.get(key, default))
+        except Exception:
+            value = default
+        return max(lo, min(hi, value))
+
+    mode = str(cfg.get("rotate_mode") or DEFAULT_MODE)
+    if mode not in MODES:
+        mode = DEFAULT_MODE
+    return {
+        "mode": mode,
+        "count": _int("rotate_count", DEFAULT_COUNT, 1, 100000),
+        "tokens": _int("rotate_tokens", DEFAULT_TOKENS, 1, 10**12),
+        "minutes": _int("rotate_minutes", DEFAULT_MINUTES, 1, 60 * 24 * 365),
+        "days": _int("rotate_days", DEFAULT_DAYS, 1, 3650),
+    }
+
+
+def day_ordinal(day_key: str) -> int:
+    try:
+        return date.fromisoformat(str(day_key)).toordinal()
+    except Exception:
+        return 0
+
+
+# ── 宿主 provider 目录 + 健康状态 ─────────────────────────────────
 @dataclass
 class Slot:
-    """池中的一个对话模型。身份只认 provider_id。"""
-
     provider_id: str
     model: str = ""
     adapter: str = ""
-    share: float = 1.0
     enabled: bool = True
     supports_image: bool = False
     context_limit: int = 0
-    used_tokens: int = 0
-    used_requests: int = 0
     failures: int = 0
     cooldown_until: float = 0.0
-    pinned_until: float = 0.0
-    degraded: float = 1.0
     last_used: float = 0.0
     last_error: str = ""
 
-    @property
-    def name(self) -> str:
-        return self.model or self.provider_id
 
-
-class ModelPool:
-    """按“当日用量”做赤字轮换的模型池。"""
+class ProviderCatalog:
+    """宿主 chat provider 目录与冷却状态（与轮换池无关的共享健康层）。"""
 
     def __init__(
         self,
@@ -126,16 +204,13 @@ class ModelPool:
     ) -> None:
         self.slots: Dict[str, Slot] = {}
         self.order: List[str] = []
-        self.last_pick: str = ""
         self.failure_limit = max(1, int(failure_limit))
         self.cooldown_base = max(1.0, float(cooldown_base))
         self.cooldown_max = max(self.cooldown_base, float(cooldown_max))
 
-    # ── 发现与同步 ────────────────────────────────────────────────
-    def sync(self, providers: Iterable[Any]) -> Dict[str, Any]:
-        """按宿主 provider 列表重建槽位；已有用量保留，顺序直接采用宿主顺序。"""
+    def sync(self, providers: Any) -> Dict[str, Any]:
         found: Dict[str, Dict[str, Any]] = {}
-        for provider in providers:
+        for provider in providers or []:
             try:
                 info = describe_provider(provider)
             except Exception:
@@ -165,113 +240,12 @@ class ModelPool:
 
         self.order = list(found.keys())
         surviving_previous = [pid for pid in previous if pid in found]
-        order_changed = surviving_previous != self.order
-        if self.last_pick not in self.slots:
-            self.last_pick = ""
-        self._equalize()
         return {
             "added": added,
             "removed": removed,
-            "order_changed": order_changed,
+            "order_changed": surviving_previous != self.order,
             "order": list(self.order),
         }
-
-    def _equalize(self) -> None:
-        n = max(1, len(self.slots))
-        for slot in self.slots.values():
-            slot.share = 1.0 / n
-
-    # ── 选择 ──────────────────────────────────────────────────────
-    def _live(self, now: float) -> List[Slot]:
-        return [
-            s
-            for s in self.slots.values()
-            if s.enabled and s.cooldown_until <= now
-        ]
-
-    @staticmethod
-    def _used(slot: Slot, metric: str) -> int:
-        return slot.used_tokens if metric == "tokens" else slot.used_requests
-
-    @staticmethod
-    def _metric(slots: Iterable[Slot]) -> str:
-        return "tokens" if any(s.used_tokens > 0 for s in slots) else "requests"
-
-    def _rotate(self, candidates: Sequence[Slot]) -> Slot:
-        rank = {pid: i for i, pid in enumerate(self.order)}
-        if len(candidates) == 1:
-            return candidates[0]
-        if self.last_pick in rank:
-            start = rank[self.last_pick]
-            width = max(1, len(self.order))
-            ordered = sorted(
-                candidates,
-                key=lambda s: (rank.get(s.provider_id, 10**6) - start - 1) % width,
-            )
-            return ordered[0]
-        return min(candidates, key=lambda s: rank.get(s.provider_id, 10**6))
-
-    def pick(
-        self,
-        *,
-        need_image: bool = False,
-        context_chars: int = 0,
-        now: Optional[float] = None,
-    ) -> Optional[Slot]:
-        """选出本次请求使用的对话模型；无可用槽位时返回 None（交回宿主）。"""
-        now = time.time() if now is None else now
-        pool = self._live(now)
-        if not pool:
-            return None
-
-        if need_image:
-            vision = [s for s in pool if s.supports_image]
-            if vision:
-                pool = vision
-
-        if context_chars and context_chars > 0:
-            fits = [
-                s for s in pool if not s.context_limit or s.context_limit >= context_chars
-            ]
-            if fits:
-                pool = fits
-
-        pinned = [s for s in pool if s.pinned_until > now]
-        if pinned:
-            chosen = self._rotate(pinned)
-            self.last_pick = chosen.provider_id
-            return chosen
-
-        metric = self._metric(pool)
-        total = sum(self._used(s, metric) for s in pool)
-        share_sum = sum(max(0.01, s.share * s.degraded) for s in pool) or 1.0
-
-        scored: List[Any] = []
-        for slot in pool:
-            weight = max(0.01, slot.share * slot.degraded)
-            expected = (weight / share_sum) * (total + 1)
-            scored.append((expected - self._used(slot, metric), slot))
-        best_credit = max(c for c, _ in scored)
-        tied = [s for c, s in scored if best_credit - c <= 1e-9]
-        chosen = self._rotate(tied)
-        self.last_pick = chosen.provider_id
-        return chosen
-
-    # ── 记账回调 ──────────────────────────────────────────────────
-    def record_request(self, provider_id: str, *, now: Optional[float] = None) -> None:
-        slot = self.slots.get(provider_id)
-        if slot is None:
-            return
-        slot.used_requests += 1
-        slot.last_used = time.time() if now is None else now
-
-    def record_usage(self, provider_id: str, *, tokens: int = 0, now: Optional[float] = None) -> None:
-        slot = self.slots.get(provider_id)
-        if slot is None:
-            return
-        if tokens > 0:
-            slot.used_tokens += int(tokens)
-        slot.last_used = time.time() if now is None else now
 
     def record_failure(
         self,
@@ -293,7 +267,6 @@ class ModelPool:
             extra = max(0, slot.failures - self.failure_limit)
             delay = min(self.cooldown_base * (2**extra), self.cooldown_max)
             slot.cooldown_until = now + delay
-            slot.degraded = max(0.25, slot.degraded * 0.5)
         return slot
 
     def record_success(self, provider_id: str, *, now: Optional[float] = None) -> None:
@@ -301,32 +274,15 @@ class ModelPool:
         if slot is None:
             return
         slot.failures = 0
-        slot.degraded = min(1.0, slot.degraded + 0.1)
         slot.last_used = time.time() if now is None else now
-
-    # ── 日切与运维 ────────────────────────────────────────────────
-    def reset_day(self) -> None:
-        for slot in self.slots.values():
-            slot.used_tokens = 0
-            slot.used_requests = 0
-            slot.failures = 0
-            slot.cooldown_until = 0.0
-            slot.pinned_until = 0.0
-            slot.degraded = 1.0
-            slot.last_error = ""
-        self._equalize()
 
     def snapshot(self, *, now: Optional[float] = None) -> List[Dict[str, Any]]:
         now = time.time() if now is None else now
-        metric = self._metric(self.slots.values())
-        total = sum(self._used(s, metric) for s in self.slots.values())
-        share_sum = sum(max(0.01, s.share * s.degraded) for s in self.slots.values()) or 1.0
         rows: List[Dict[str, Any]] = []
         for pid in self.order:
             slot = self.slots.get(pid)
             if slot is None:
                 continue
-            used = self._used(slot, metric)
             rows.append(
                 {
                     "provider_id": slot.provider_id,
@@ -335,14 +291,380 @@ class ModelPool:
                     "enabled": slot.enabled,
                     "supports_image": slot.supports_image,
                     "context_limit": slot.context_limit,
-                    "target_share": round(max(0.01, slot.share * slot.degraded) / share_sum, 4),
-                    "actual_share": round(used / total, 4) if total else 0.0,
-                    "used_tokens": slot.used_tokens,
-                    "used_requests": slot.used_requests,
                     "failures": slot.failures,
-                    "degraded": round(slot.degraded, 3),
                     "cooldown_remaining": max(0, int(slot.cooldown_until - now)),
                     "last_error": slot.last_error,
                 }
             )
         return rows
+
+
+# ── 每个配置文件的轮换状态 ────────────────────────────────────────
+@dataclass
+class PickResult:
+    provider_id: str
+    model: str = ""
+    profile_id: str = ""
+    profile_name: str = ""
+    index: int = 0
+    mode: str = DEFAULT_MODE
+    temporary: bool = False
+
+
+class ProfileRotations:
+    """按配置文件维护轮换池与进度，全部状态可序列化进 state.json。"""
+
+    def __init__(self, *, on_change=None) -> None:
+        self.rotations: Dict[str, Dict[str, Any]] = {}
+        self._on_change = on_change
+
+    # ── 持久化 ────────────────────────────────────────────────────
+    def load(self, data: Any) -> None:
+        if not isinstance(data, dict):
+            return
+        for key, val in data.items():
+            if not isinstance(val, dict):
+                continue
+            self.rotations[str(key)] = {
+                "name": str(val.get("name") or ""),
+                "pool": [str(x) for x in (val.get("pool") or []) if x],
+                "index": int(val.get("index", 0) or 0),
+                "count": int(val.get("count", 0) or 0),
+                "tokens": int(val.get("tokens", 0) or 0),
+                "day": str(val.get("day") or ""),
+                "anchor_day": val.get("anchor_day"),
+            }
+
+    def dump(self) -> Dict[str, Any]:
+        return {
+            key: {
+                "name": val.get("name", ""),
+                "pool": list(val.get("pool") or []),
+                "index": int(val.get("index", 0) or 0),
+                "count": int(val.get("count", 0) or 0),
+                "tokens": int(val.get("tokens", 0) or 0),
+                "day": val.get("day", ""),
+                "anchor_day": val.get("anchor_day"),
+            }
+            for key, val in self.rotations.items()
+        }
+
+    def _changed(self) -> None:
+        if callable(self._on_change):
+            try:
+                self._on_change()
+            except Exception:
+                pass
+
+    def get(self, profile_id: str) -> Optional[Dict[str, Any]]:
+        return self.rotations.get(profile_id)
+
+    # ── 同步配置 ──────────────────────────────────────────────────
+    def sync_profile(
+        self,
+        profile_id: str,
+        *,
+        name: str,
+        main: str,
+        fallbacks: Sequence[str],
+        default_id: str = "",
+    ) -> Dict[str, Any]:
+        pool = pool_ids(main, fallbacks, default_id)
+        existing = self.rotations.get(profile_id)
+        if existing is None:
+            self.rotations[profile_id] = {
+                "name": name,
+                "pool": pool,
+                "index": 0,
+                "count": 0,
+                "tokens": 0,
+                "day": "",
+                "anchor_day": None,
+            }
+            if pool:
+                self._changed()
+            return {
+                "added": list(pool),
+                "removed": [],
+                "order_changed": bool(pool),
+                "order": list(pool),
+            }
+        old_pool = list(existing.get("pool") or [])
+        added = [p for p in pool if p not in old_pool]
+        removed = [p for p in old_pool if p not in pool]
+        order_changed = pool != old_pool
+        existing["name"] = name
+        if order_changed:
+            existing["pool"] = pool
+            existing["index"] = 0
+            existing["count"] = 0
+            existing["tokens"] = 0
+            existing["day"] = ""
+            existing["anchor_day"] = None
+            self._changed()
+        return {
+            "added": added,
+            "removed": removed,
+            "order_changed": order_changed,
+            "order": list(pool),
+        }
+
+    # ── 内部：日切与模式索引 ──────────────────────────────────────
+    @staticmethod
+    def _roll_day(state: Dict[str, Any], day_key: str, mode: str) -> None:
+        if state.get("day") == day_key:
+            return
+        state["day"] = day_key
+        if mode in ("count", "tokens"):
+            state["index"] = 0
+            state["count"] = 0
+            state["tokens"] = 0
+
+    @staticmethod
+    def _compute_index(
+        state: Dict[str, Any],
+        *,
+        mode: str,
+        now: float,
+        day_start: float,
+        minutes: int,
+        days: int,
+        ordinal: int,
+        pool_len: int,
+    ) -> int:
+        if pool_len <= 1:
+            return 0
+        if mode == "time":
+            elapsed = max(0.0, float(now) - float(day_start))
+            block = int(elapsed // max(60.0, float(minutes) * 60.0))
+            return block % pool_len
+        if mode == "day":
+            anchor = state.get("anchor_day")
+            if anchor is None:
+                state["anchor_day"] = ordinal
+                anchor = ordinal
+            try:
+                anchor = int(anchor)
+            except Exception:
+                anchor = ordinal
+                state["anchor_day"] = anchor
+            step = max(1, int(days))
+            return (max(0, ordinal - anchor) // step) % pool_len
+        return int(state.get("index", 0) or 0) % pool_len
+
+    def pick(
+        self,
+        profile_id: str,
+        *,
+        catalog: ProviderCatalog,
+        settings: Dict[str, Any],
+        now: float,
+        day_key: str,
+        day_start: float,
+        need_image: bool = False,
+        context_chars: int = 0,
+    ) -> Optional[PickResult]:
+        state = self.rotations.get(profile_id)
+        if state is None:
+            return None
+        mode = settings["mode"]
+        ordinal = day_ordinal(day_key)
+        self._roll_day(state, day_key, mode)
+        pool = [p for p in (state.get("pool") or []) if p in catalog.slots]
+        if not pool:
+            return None
+        pool_len = len(pool)
+        idx = self._compute_index(
+            state,
+            mode=mode,
+            now=now,
+            day_start=day_start,
+            minutes=settings["minutes"],
+            days=settings["days"],
+            ordinal=ordinal,
+            pool_len=pool_len,
+        )
+        if idx != int(state.get("index", 0) or 0):
+            state["count"] = 0
+            state["tokens"] = 0
+        state["index"] = idx
+
+        ordered = [pool[(idx + i) % pool_len] for i in range(pool_len)]
+
+        def usable(pid: str) -> bool:
+            slot = catalog.slots.get(pid)
+            return bool(slot and slot.enabled and slot.cooldown_until <= now)
+
+        live = [pid for pid in ordered if usable(pid)]
+        if not live:
+            return None
+
+        def fits(pid: str) -> bool:
+            slot = catalog.slots[pid]
+            if need_image and not slot.supports_image:
+                return False
+            if context_chars > 0 and slot.context_limit and slot.context_limit < context_chars:
+                return False
+            return True
+
+        filtered = [pid for pid in live if fits(pid)]
+        candidates = filtered if filtered else live
+        chosen = candidates[0]
+        slot = catalog.slots[chosen]
+        return PickResult(
+            provider_id=chosen,
+            model=slot.model,
+            profile_id=profile_id,
+            profile_name=str(state.get("name") or ""),
+            index=idx,
+            mode=mode,
+            temporary=chosen != pool[idx],
+        )
+
+    # ── 记账回调（按配置文件） ────────────────────────────────────
+    def record_request(
+        self,
+        profile_id: str,
+        provider_id: str,
+        *,
+        settings: Dict[str, Any],
+        day_key: str,
+        now: float,
+    ) -> bool:
+        state = self.rotations.get(profile_id)
+        if state is None:
+            return False
+        mode = settings["mode"]
+        self._roll_day(state, day_key, mode)
+        state["count"] = int(state.get("count", 0) or 0) + 1
+        switched = False
+        pool = list(state.get("pool") or [])
+        if (
+            mode == "count"
+            and len(pool) > 1
+            and int(state.get("count", 0)) >= max(1, int(settings["count"]))
+        ):
+            state["index"] = (int(state.get("index", 0) or 0) + 1) % len(pool)
+            state["count"] = 0
+            state["tokens"] = 0
+            switched = True
+        self._changed()
+        return switched
+
+    def record_tokens(
+        self,
+        profile_id: str,
+        provider_id: str,
+        tokens: int,
+        *,
+        settings: Dict[str, Any],
+        day_key: str,
+        now: float,
+    ) -> bool:
+        state = self.rotations.get(profile_id)
+        if state is None or tokens <= 0:
+            return False
+        mode = settings["mode"]
+        self._roll_day(state, day_key, mode)
+        state["tokens"] = int(state.get("tokens", 0) or 0) + int(tokens)
+        switched = False
+        pool = list(state.get("pool") or [])
+        if (
+            mode == "tokens"
+            and len(pool) > 1
+            and int(state.get("tokens", 0)) >= max(1, int(settings["tokens"]))
+        ):
+            state["index"] = (int(state.get("index", 0) or 0) + 1) % len(pool)
+            state["count"] = 0
+            state["tokens"] = 0
+            switched = True
+        self._changed()
+        return switched
+
+    # ── 面板描述 ──────────────────────────────────────────────────
+    def describe(
+        self,
+        profile_id: str,
+        *,
+        catalog: ProviderCatalog,
+        settings: Dict[str, Any],
+        now: float,
+        day_key: str,
+        day_start: float,
+    ) -> Optional[Dict[str, Any]]:
+        state = self.rotations.get(profile_id)
+        if state is None:
+            return None
+        mode = settings["mode"]
+        ordinal = day_ordinal(day_key)
+        self._roll_day(state, day_key, mode)
+        pool = list(state.get("pool") or [])
+        pool_len = max(1, len(pool))
+        idx = self._compute_index(
+            state,
+            mode=mode,
+            now=now,
+            day_start=day_start,
+            minutes=settings["minutes"],
+            days=settings["days"],
+            ordinal=ordinal,
+            pool_len=pool_len,
+        )
+        state["index"] = idx
+        current_id = pool[idx] if pool else ""
+        current_slot = catalog.slots.get(current_id) if current_id else None
+        count_used = int(state.get("count", 0) or 0)
+        tokens_used = int(state.get("tokens", 0) or 0)
+
+        remaining_requests = max(0, int(settings["count"]) - count_used)
+        remaining_tokens = max(0, int(settings["tokens"]) - tokens_used)
+        next_switch_seconds: Optional[float] = None
+        if mode == "time" and len(pool) > 1:
+            block = max(60.0, float(settings["minutes"]) * 60.0)
+            elapsed = max(0.0, float(now) - float(day_start))
+            next_switch_seconds = block - (elapsed % block)
+        elif mode == "day" and len(pool) > 1:
+            anchor = state.get("anchor_day")
+            if anchor is None:
+                anchor = ordinal
+                state["anchor_day"] = anchor
+            step = max(1, int(settings["days"]))
+            with_time = time.localtime(now)
+            day_end = time.mktime(
+                (with_time.tm_year, with_time.tm_mon, with_time.tm_mday, 0, 0, 0, 0, 0, -1)
+            )
+            # 粗略按天切时刻估算剩余秒
+            days_into = max(0, ordinal - int(anchor)) % step
+            next_switch_seconds = max(0.0, (step - days_into) * 86400.0 - (now - day_end))
+
+        pool_rows: List[Dict[str, Any]] = []
+        for i, pid in enumerate(pool):
+            slot = catalog.slots.get(pid)
+            pool_rows.append(
+                {
+                    "provider_id": pid,
+                    "model": slot.model if slot else "",
+                    "role": "主模型" if i == 0 else "回退第一个",
+                    "in_pool": True,
+                    "is_current": i == idx,
+                }
+            )
+        return {
+            "profile_id": profile_id,
+            "name": str(state.get("name") or profile_id),
+            "main": pool[0] if pool else "",
+            "fallback": pool[1] if len(pool) > 1 else "",
+            "pool": pool,
+            "pool_rows": pool_rows,
+            "mode": mode,
+            "mode_label": MODE_LABELS.get(mode, mode),
+            "current_provider_id": current_id,
+            "current_model": (current_slot.model if current_slot else ""),
+            "used_in_block": count_used if mode == "count" else tokens_used,
+            "remaining_requests": remaining_requests,
+            "remaining_tokens": remaining_tokens,
+            "next_switch_seconds": next_switch_seconds,
+            "count": count_used,
+            "tokens": tokens_used,
+            "day": str(state.get("day") or ""),
+        }

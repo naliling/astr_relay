@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-14
+
+### Added
+
+- 每个配置文件独立的模型池：自动读取该配置文件的主对话模型与回退对话模型的第一个，来回循环；主模型留空时取宿主默认，回退为空或相同时退化为单模型。兼容 AstrBot 4.30 的 agent 配置、4.29 的 agent_runner 配置以及旧版 provider_settings 键位。
+- 四种轮换模式：tok（按 Token 消耗阈值）、次（按调用次数，默认每模型连续 25 次后切换）、时分（按分钟/小时，默认 360 分钟）、天（按天，默认 1 天）；配置项可切换，没有任何选模型的项。
+- 面板新增「配置文件」分区：列出宿主所有配置文件，显示每个配置文件的主模型与回退第一个、当前接力的模型、轮换进度（剩余次数 / 剩余 Token / 距下次切换时间）、按模型的今日消耗、按 bot 的消耗分栏；零消耗的配置文件也列出。
+- 账本新增配置文件维度：按「配置文件 × bot × 模型」记账；启动补账在 AstrBot 4.30+ 改读 chat_request_stats，旧版回落 provider_stats，只补启动前数据；旧版无配置文件维度的账归入「未记录配置文件（旧数据）」显示。
+- README 底部新增「问题反馈与贡献」区，并补充关于主模型 / 回退第一个轮换规则的说明。
+
+### Changed
+
+- 轮换依据从“按当日 Token 用量赤字轮换全局所有 chat provider”改为“按配置文件 + 可选的 tok / 次 / 时分 / 天 模式”；默认按次，每 25 次换另一个模型。
+- 配置新增 rotate_mode、rotate_count、rotate_tokens、rotate_minutes、rotate_days；原有 enable、day_reset_hour、quota_guard 保持默认不变。
+- 按次/按 Token 模式在每日日切时计数清零并回到主模型；时分模式从日切时刻起重新计时；天模式按锚定日每 N 天切换一次。
+- 面板整体数据改为按配置文件 + 全局双视图，保持只读取向、白/黑主题与入场动画。
+
+### Fixed
+
+- 修正 AstrBot 4.30.3 下启动补账原先读取已停止写入的 provider_stats 的问题，改为优先读取 chat_request_stats。
+- 修正工具循环场景下按次口径：每次对话请求（OnLLMRequestEvent）计 1 次，同一次消息内的工具循环不重复计次，避免把一次回答算成多次切换。
+
 ## [0.1.0] - 2026-12-14
 
 ### Added

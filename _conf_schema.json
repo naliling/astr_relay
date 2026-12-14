@@ -7,14 +7,63 @@
   },
   "day_reset_hour": {
     "description": "额度日切时间",
-    "hint": "几点重置当日用量与接力比例（0-23），默认 0 点",
+    "hint": "几点重置当日用量与轮换计数（0-23），默认 0 点",
     "type": "int",
     "default": 0
   },
   "quota_guard": {
     "description": "额度保护",
-    "hint": "遇到限流 / 余额不足时立刻冷却并临时降权（默认开）",
+    "hint": "遇到限流 / 余额不足时立刻冷却并临时让位给池内另一个模型（默认开）",
     "type": "bool",
     "default": true
+  },
+  "rotate_mode": {
+    "description": "轮换模式",
+    "hint": "tok=按 Token 消耗阈值切换；次=按调用次数切换（默认，每个模型连续 25 次）；时分=按分钟/小时切换（默认 6 小时）；天=按天切换（默认 1 天）。模型自动取当前配置文件的主对话模型与回退对话模型第一个，没有选模型项。",
+    "type": "string",
+    "options": [
+      "count",
+      "tokens",
+      "time",
+      "day"
+    ],
+    "labels": [
+      "次（默认，每 25 次换另一个）",
+      "tok（按 Token 阈值）",
+      "时分（按分钟/小时）",
+      "天（按天）"
+    ],
+    "default": "count"
+  },
+  "rotate_count": {
+    "description": "每多少次要切换（次模式）",
+    "hint": "每个模型连续服务这么多次后换到下一个；另一个到达同样次数后换回主模型，来回循环。默认 25",
+    "type": "int",
+    "default": 25,
+    "minimum": 1,
+    "maximum": 100000
+  },
+  "rotate_tokens": {
+    "description": "达到多少 Token 切换（tok 模式）",
+    "hint": "当前模型本块累计消耗达到该 Token 数后换到下一个，另一个到达同样数值后换回主模型。默认 1000000",
+    "type": "int",
+    "default": 1000000,
+    "minimum": 1
+  },
+  "rotate_minutes": {
+    "description": "按时间切换的间隔（分钟，时分模式）",
+    "hint": "每隔多少分钟在主模型与回退第一个之间切换一次，从每日日切时刻起算。默认 360 分钟（6 小时）",
+    "type": "int",
+    "default": 360,
+    "minimum": 1,
+    "maximum": 525600
+  },
+  "rotate_days": {
+    "description": "按天切换的间隔（天模式）",
+    "hint": "每隔多少天在主模型与回退第一个之间切换一次。默认 1 天",
+    "type": "int",
+    "default": 1,
+    "minimum": 1,
+    "maximum": 3650
   }
 }

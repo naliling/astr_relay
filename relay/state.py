@@ -66,6 +66,8 @@ class StateStore:
         data.setdefault("last_delta", {})
         data.setdefault("usage_baseline_at", 0.0)
         data.setdefault("updated_at", 0.0)
+        data.setdefault("rotations", {})
+        data.setdefault("profiles", {})
         return data
 
     def save(self) -> None:

@@ -1,45 +1,58 @@
 # astr接力
 
-> 两个站点的对话模型，一天里自动接力。
+> 每个配置文件的主模型与第一个回退模型，按设定规则轮流上场。
 
-![version](https://img.shields.io/badge/version-0.1.0-2f6f7e) ![astrbot](https://img.shields.io/badge/AstrBot-%3E4.27.5-2f6f7e) ![license](https://img.shields.io/badge/license-MIT-2f6f7e) [![repo](https://img.shields.io/badge/GitHub-astr__relay-2f6f7e)](https://github.com/naliling/astr_relay)
-
-## 一句话看懂
-
-AstrBot 的每一次对话请求，该由哪个已配置的对话模型来回答——astr接力自动决定。按当日用量分账，谁用超了下一棒交给另一个，等额时严格交替。装上即用。
+![version](https://img.shields.io/badge/version-1.1.0-2f6f7e) ![astrbot](https://img.shields.io/badge/AstrBot-%3E4.27.5-2f6f7e) ![license](https://img.shields.io/badge/license-MIT-2f6f7e) [![repo](https://img.shields.io/badge/GitHub-astr__relay-2f6f7e)](https://github.com/naliling/astr_relay)
 
 <details>
 <summary><b>安装</b></summary>
 
-要求 AstrBot `>4.27.5`。在 AstrBot 插件页面通过仓库地址 `https://github.com/naliling/astr_relay` 安装，或下载 Release 里的 zip 上传。装上即生效，默认配置即可用，不需要发任何指令。
+要求 AstrBot `>4.27.5`。在 AstrBot 插件页面通过仓库地址 `https://github.com/naliling/astr_relay` 安装，或下载 [Release](https://github.com/naliling/astr_relay/releases) 里的 zip 上传。装上即生效，默认配置即可用（按次模式，每模型 25 次），不需要发任何指令。
 
 </details>
+
+## 一句话看懂
+
+AstrBot 里每个配置文件（Profile）都在「主对话模型 ↔ 回退对话模型的第一个」之间自动接力：模型轮换按回退对话模型的第一个切换，当那个到达设定次数（或 Token / 时间 / 天数）后换回主模型。装上即用，面板按配置文件分区展示谁用了哪些模型。
 
 ## 它只做一件事
 
 | 做 | 不做 |
 | --- | --- |
-| 决定每次对话用哪个已配置的 chat 模型 | 不接管语音、识图、向量、上下文压缩 |
-| 自动发现模型，每 10 分钟跟随你在 AstrBot 里改的顺序 | 不改 AstrBot 的设置，不写别的插件的数据 |
-| 按对话模型记账：请求数、输入/输出 token、失败数 | 配置项与面板里没有选模型、改权重的入口 |
+| 按当前配置文件的主对话模型 + 回退对话模型第一个轮换 | 不接管语音、识图、向量、上下文压缩 |
+| tok / 次 / 时分 / 天 四种模式，默认按次每 25 次切换 | 不改 AstrBot 的设置，不写别的插件的数据 |
+| 按配置文件 / bot / 模型记账，面板按配置文件分区展示 | 配置项与面板里没有选模型、改权重的入口 |
+| 每 10 分钟跟随你在 AstrBot 里改的模型配置 | 不改动你的配置文件内容 |
 
 <details>
 <summary><b>它怎么轮换</b></summary>
 
-- 自动把 AstrBot 里所有 chat 类型的 provider 纳入池子，身份只认 provider_id，同名模型不会合并。
-- 每次选模型看当日用量：谁欠得更多给谁（赤字轮换）；两个模型等额时严格 A→B→A→B。
-- 遇到限流或余额不足，立刻冷却并临时降权，冷却到期自动回池。
-- 带图请求只挑声明了视觉能力的模型；上下文装不下的不参与本次竞争。
+- 每个配置文件各自一个池子：`[主对话模型, 回退对话模型的第一个]`，去重。其余回退项不参与轮换。
+- 模型轮换按回退对话模型的第一个切换；当它到达设定次数（或 Token / 时间 / 天数）后换回主模型，来回循环，不是硬上限，不会把两边都用完后就不回答。
+- 四种模式（在插件配置里切换）：
+
+| 模式 | 含义 | 默认 |
+| --- | --- | --- |
+| 次 `count` | 每个模型连续服务 N 次后换另一个，来回循环 | **N = 25**（默认模式） |
+| tok `tokens` | 当前模型本块累计消耗达到 N Token 后换另一个 | 1,000,000 |
+| 时分 `time` | 每 N 分钟在两者间切换一次，从每日日切时刻起算 | 360 分钟（6 小时） |
+| 天 `day` | 每 N 天在两者间切换一次 | 1 天 |
+
+- 按次 / 按 Token 模式在每日日切（默认 0 点）时计数清零并回到主模型；时分模式从日切时刻重新计时；天模式从首次启用该配置文件的那天起每 N 天切换。
+- 主模型留空时按宿主规则取默认（第一个 chat 模型）；回退第一个为空、与主模型相同或不存在时，池子退化成单模型，保证仍能用。
+- 遇到限流或余额不足立刻冷却并临时让位给池内另一个；普通错误连续 3 次后指数退避冷却，到期自动回池。
+- 带图请求优先挑声明了视觉能力的模型；上下文装不下的不参与本次选择。
 - 选完还会校验一次该模型是否还在：不在就当场重新同步再选，仍不在就交回宿主默认模型。
+- 你在 AstrBot 里改主模型、回退模型或顺序后，下一次对话请求就跟随；每 10 分钟还会对一次账。
 
 </details>
 
 <details>
 <summary><b>装完会发生什么</b></summary>
 
-1. 插件扫描 AstrBot 已配置的 provider，把 chat 类型的放进池子。
-2. 下一次对话请求开始，自动按当日用量分配，无需重启、无需指令。
-3. 停用插件，立刻回到你原来的对话模型，不留任何状态。
+1. 插件读取宿主所有配置文件及其主对话模型 / 回退对话模型，为每个配置文件建好模型池。
+2. 下一次对话请求开始，按该会话实际所属的配置文件和轮换模式自动选模型，无需重启、无需指令。
+3. 停用插件，立刻回到你原来的对话模型，不写入任何状态。
 
 </details>
 
@@ -48,24 +61,41 @@ AstrBot 的每一次对话请求，该由哪个已配置的对话模型来回答
 
 打开插件面板（只读）：
 
-- 顶部：今日请求、实测 token、估算 token、失败数、池中模型数与今日增减。
-- 中间：每个模型的今日请求与 token、目标占比与实际占比（竖线是目标）、较上次巡检的增量。
-- 底部：事件流——入池、出池、顺序变化、冷却与失败。
+- 顶部：今日请求、实测 token、估算 token、失败数、配置文件数。
+- **配置文件分区**：每个配置文件一块，列出所有配置文件（包含今日零消耗的）。显示主模型与回退第一个、当前接力到的模型、本块已用次数 / 剩余切换次数（或距下次切换时间）、今日按模型的消耗、每个 bot 的消耗分栏，以及该配置文件下的冷却状态。
+- 各对话模型今日用量：全体模型汇总。
+- 底部：事件流（入池、出池、顺序变化、切换、冷却与失败），每条带配置文件名标签。
+
+</details>
+
+<details>
+<summary><b>配置项</b></summary>
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `enable` | true | 总开关 |
+| `day_reset_hour` | 0 | 每日日切小时（0–23） |
+| `quota_guard` | true | 限流 / 余额不足冷却保护 |
+| `rotate_mode` | `count` | `count` 按次（默认）/ `tokens` tok / `time` 时分 / `day` 天 |
+| `rotate_count` | 25 | 按次模式：每个模型连续多少次后切换（1–100000） |
+| `rotate_tokens` | 1000000 | tok 模式：达到多少 Token 后切换 |
+| `rotate_minutes` | 360 | 时分模式：每隔多少分钟切换 |
+| `rotate_days` | 1 | 天模式：每隔多少天切换 |
+
+没有选模型的配置项；模型永远来自当前配置文件的主模型与回退第一个。
 
 </details>
 
 <details>
 <summary><b>文件都在哪</b></summary>
 
-数据目录：plugin_data/astr_relay/
+数据目录：`plugin_data/astr_relay/`
 
 | 文件 | 写什么 |
 | --- | --- |
-| state.json | 上次巡检的池快照、顺序、计数基线与增减 |
-| ledger/YYYY-MM-DD.json | 当日按模型 / bot 的请求数、输入、输出、估算、失败数 |
+| state.json | 各配置文件模型池的轮换进度（当前模型、本块次数 / Token、锚定日）、上次巡检基线与增减 |
+| ledger/YYYY-MM-DD.json | 当日按配置文件 / bot / 模型的请求数、输入、输出、估算、失败数 |
 | changes.jsonl | 每次入池、出池、顺序变化的流水（带当日消耗） |
-
-插件配置（_conf_schema.json）只有三个开关：总开关、日切小时、额度保护。没有选模型的项。
 
 </details>
 
@@ -73,24 +103,42 @@ AstrBot 的每一次对话请求，该由哪个已配置的对话模型来回答
 <summary><b>出问题怎么查</b></summary>
 
 - 面板里某模型标“冷却”：等待 N 秒后自动回池，无需处理。
-- “未受控请求”计数上涨：有插件绕开了对话管道直接调用模型，那一部分不归 astr接力管。
+- 某个配置文件显示“主模型 → 回退第一个：无”：该配置文件没有配置回退模型，按单模型运行直到你配置回退。
 - 模型不透传 usage 时，用量记在“估算 token”一列，不混进实测。
 - 宿主关掉了 call_request_hook 时计数会降级，面板会标出来。
+- 启动补账：AstrBot 4.30+ 读取 `chat_request_stats`，旧版回落 `provider_stats`；只补插件启动之前的今日数据，不重复计。
 
 </details>
 
 <details>
 <summary><b>与 AstrBot 原生回退的关系</b></summary>
 
-astr接力只决定首选模型；选完之后，AstrBot 自带的“异常重试次数 / 回退对话模型”照常生效，两者叠加、互不替代。
+astr接力只决定首选模型；选完之后，AstrBot 自带的“异常重试次数 / 回退对话模型”照常生效，两者叠加、互不替代（原生回退只在请求失败时兜底，astr接力负责正常情况下的轮流接力）。
 
 </details>
 
 <details>
 <summary><b>变更记录</b></summary>
 
-### 0.1.0
-
-- 首个版本：自动建池、赤字轮换、等额严格交替、冷却与恢复、按对话模型记账、10 分钟巡检、只读面板。
+见 [CHANGELOG.md](CHANGELOG.md)。
 
 </details>
+
+## 问题反馈与贡献
+
+- **问题反馈**：到 [GitHub Issues](https://github.com/naliling/astr_relay/issues) 提一个 issue。为了能快速定位，请带上：涉及的配置文件名（如默认配置文件 / 某 bot 名）、模型 provider id（如 `gemini/gemini-3.5-flash-lite`）、当前轮换模式与阈值、复现步骤，以及面板右上角「导出 JSON」的导出内容（里面没有 API Key）。日志里带 `[astr接力]` 的报错也一并发上。
+- **功能建议**：同样发到 Issues，并说明你现在是怎么用的、卡在哪里——比直接说“加个功能”更容易做对。
+- **贡献代码**：Fork 本仓库，从 `main` 拉分支改完提交 PR（[Pull Requests](https://github.com/naliling/astr_relay/pulls)）。
+  - 跑测试：`cd plugins/repo_relay && python -m pytest tests -q`（仅依赖 Python 标准库和 pytest，不需要真机 AstrBot）。
+  - 动了版本号的话，同步改 `metadata.yaml` 的 `version`、`relay/__init__.py` 的 `__version__`、`CHANGELOG.md` 的标题三处；更新日志用 [Keep a Changelog](https://keepachangelog.com/) 格式（Added / Changed / Fixed / Removed），不写空节、不堆 git 日志。
+  - 不要提交 `__pycache__`、`data/`、pytest 缓存。
+  - 涉及轮换 / 记账行为改动请补测试并在 PR 里附上实际测试结果。
+
+## 许可
+
+[MIT](LICENSE) © 娜莉灵
+
+## 致谢
+
+- [AstrBot](https://github.com/AstrBotDevs/AstrBot) —— 让这一切成为可能的框架。
+- 所有提 issue、报 bug、写 PR 的人 —— 真正把插件在别人的机器上磨好用的是你们。

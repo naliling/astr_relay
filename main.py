@@ -1,7 +1,8 @@
 """astr接力 —— AstrBot 适配层。
 
-装上即用：自动发现已配置的 chat provider，按当日用量赤字轮换；每 10 分钟
-重新对一次账并跟随宿主顺序；配置项与面板都没有选模型的入口。
+装上即用：按每个配置文件的主对话模型 + 回退对话模型第一个自动接力，
+支持 tok / 次 / 时分 / 天 四种轮换模式；每 10 分钟对账并跟随宿主配置；
+配置项与面板都没有选模型的入口。
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from astrbot.api.star import Context, Star
 from .relay import __version__
 from .relay.ledger import Ledger
 from .relay.panel import PanelApi
-from .relay.policy import ModelPool
+from .relay.policy import ProfileRotations, ProviderCatalog
 from .relay.router import Router, SYNC_INTERVAL
 from .relay.state import StateStore
 
@@ -35,15 +36,17 @@ class AstrRelayPlugin(Star):
         self.plugin_name = PLUGIN_NAME
         self.sync_interval = SYNC_INTERVAL
         self.data_dir = self._resolve_data_dir()
-        self.pool = ModelPool()
+        self.pool = ProviderCatalog()
         self.ledger = Ledger(self.data_dir, reset_hour=self._reset_hour())
         self.state = StateStore(self.data_dir)
+        self.rotations = ProfileRotations(on_change=self._save_rotations)
+        self.rotations.load(self.state.data.get("rotations"))
         self.router = Router(self)
         self.panel = PanelApi(self)
         self._task: Optional[asyncio.Task] = None
         self._registered: List[str] = []
 
-    # ── 配置（只有三个开关，都不是选模型）────────────────────────
+    # ── 配置（都没有选模型的项）──────────────────────────────────
     @property
     def enabled(self) -> bool:
         try:
@@ -57,6 +60,13 @@ class AstrRelayPlugin(Star):
             return bool(self.config.get("quota_guard", True))
         except Exception:
             return True
+
+    def _save_rotations(self) -> None:
+        try:
+            self.state.data["rotations"] = self.rotations.dump()
+            self.state.save()
+        except Exception:
+            pass
 
     def _reset_hour(self) -> int:
         try:
@@ -97,35 +107,74 @@ class AstrRelayPlugin(Star):
                 pass
             self._task = None
 
+    def _profile_of_umo(self, umo: str):
+        if not umo:
+            return "", ""
+        mgr = getattr(self.context, "astrbot_config_mgr", None)
+        if mgr is not None:
+            try:
+                info = mgr.get_conf_info(umo)
+                if isinstance(info, dict):
+                    pid = str(info.get("id") or "default") or "default"
+                    name = "默认配置文件" if pid == "default" else str(info.get("name") or pid)
+                    return pid, name
+            except Exception:
+                pass
+        return "", ""
+
+    async def _load_host_usage_rows(self, get_db, boundary: float):
+        try:
+            from sqlmodel import select
+        except Exception:
+            return []
+        try:
+            from astrbot.core.db.po import ChatRequestStat
+        except Exception:
+            ChatRequestStat = None
+        try:
+            from astrbot.core.db.po import ProviderStat
+        except Exception:
+            ProviderStat = None
+
+        async def _query(model):
+            try:
+                async with get_db().get_db() as session:
+                    result = await session.execute(
+                        select(model).where(
+                            model.created_at >= datetime.fromtimestamp(boundary)
+                        )
+                    )
+                    return list(result.scalars().all())
+            except Exception:
+                return None
+
+        if ChatRequestStat is not None:
+            rows = await _query(ChatRequestStat)
+            if rows is not None:
+                return rows
+        if ProviderStat is not None:
+            rows = await _query(ProviderStat)
+            return rows or []
+        return []
+
     async def _backfill(self) -> None:
-        """只读宿主 provider_stats，并入本插件启动之前的今日数据。"""
+        """只读宿主请求账表（4.30+ chat_request_stats，旧版 provider_stats），
+        并入本插件启动之前的今日数据；只补一次，之后实时记账。"""
         get_db = getattr(self.context, "get_db", None)
         if not callable(get_db):
             return
-        try:
-            from sqlmodel import select
-
-            from astrbot.core.db.po import ProviderStat
-        except Exception:
-            return
         started = self.ledger.started_at or time.time()
         boundary = self.ledger.day_start(started)
-        try:
-            async with get_db().get_db() as session:
-                result = await session.execute(
-                    select(ProviderStat).where(
-                        ProviderStat.created_at >= datetime.fromtimestamp(boundary)
-                    )
-                )
-                rows = list(result.scalars().all())
-        except Exception:
-            return
+        rows = await self._load_host_usage_rows(get_db, boundary)
         items = []
         for row in rows:
             try:
                 created = row.created_at.timestamp() if row.created_at else 0.0
             except Exception:
                 created = 0.0
+            umo = str(getattr(row, "umo", "") or "")
+            profile_id, profile_name = self._profile_of_umo(umo)
+            bot = umo.split(":", 1)[0] if umo else ""
             items.append(
                 {
                     "provider_id": getattr(row, "provider_id", "") or "",
@@ -135,6 +184,10 @@ class AstrRelayPlugin(Star):
                     "out": getattr(row, "token_output", 0) or 0,
                     "status": getattr(row, "status", "") or "",
                     "created_at": created,
+                    "umo": umo,
+                    "bot": bot,
+                    "profile_id": profile_id,
+                    "profile_name": profile_name,
                 }
             )
         try:
@@ -152,7 +205,6 @@ class AstrRelayPlugin(Star):
                 now = time.time()
                 if self.ledger._day and self.ledger.day_key(now) != self.ledger._day:
                     self.ledger.begin(now)
-                    self.pool.reset_day()
                     self.ledger.prune(now=now)
                     self.router.note("day", "日切：" + self.ledger.day_key(now))
                 if now - last_check >= self.sync_interval:
