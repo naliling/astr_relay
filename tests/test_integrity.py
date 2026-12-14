@@ -11,7 +11,7 @@ def test_version_consistency():
     assert "version: " + relay.__version__ in meta
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "## [" + relay.__version__ + "]" in changelog
-    assert relay.__version__ == "1.1.0"
+    assert relay.__version__ == "1.1.1"
 
 
 def test_config_has_four_modes_and_no_model_selection():
@@ -47,3 +47,26 @@ def test_panel_page_exists_with_profiles_section_and_themes():
     assert "prefers-reduced-motion" in page
     assert "apiPost" not in page
     assert "配置文件" in page and "profiles" in page
+
+
+def test_panel_has_three_second_intro_and_csv_button():
+    page = (ROOT / "views" / "panel" / "index.html").read_text(encoding="utf-8")
+    assert "INTRO_MS = 3000" in page
+    assert "animation:introBar 3s" in page
+    assert "导出 CSV" in page
+    assert "bridge.download(\"export\"" in page
+    assert "导出 JSON" not in page
+    assert "data:image/jpeg;base64," in page
+    assert "__LOGO_DATA_URI__" not in page
+
+
+def test_logo_png_is_real_png():
+    logo = (ROOT / "logo.png").read_bytes()
+    assert logo[:8] == b"\x89PNG\r\n\x1a\n"
+    assert len(logo) > 1000
+
+
+def test_metadata_mentions_csv_and_intro():
+    meta = (ROOT / "metadata.yaml").read_text(encoding="utf-8")
+    assert "导出 CSV" in meta
+    assert "3 秒开屏动画" in meta

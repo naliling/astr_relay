@@ -1,8 +1,10 @@
 # astr接力
 
+<p align="center"><img src="logo.png" width="132" alt="astr接力 logo" /></p>
+
 > 每个配置文件的主模型与第一个回退模型，按设定规则轮流上场。
 
-![version](https://img.shields.io/badge/version-1.1.0-2f6f7e) ![astrbot](https://img.shields.io/badge/AstrBot-%3E4.27.5-2f6f7e) ![license](https://img.shields.io/badge/license-MIT-2f6f7e) [![repo](https://img.shields.io/badge/GitHub-astr__relay-2f6f7e)](https://github.com/naliling/astr_relay)
+![version](https://img.shields.io/badge/version-1.1.1-2f6f7e) ![astrbot](https://img.shields.io/badge/AstrBot-%3E4.27.5-2f6f7e) ![license](https://img.shields.io/badge/license-MIT-2f6f7e) [![repo](https://img.shields.io/badge/GitHub-astr__relay-2f6f7e)](https://github.com/naliling/astr_relay)
 
 <details>
 <summary><b>安装</b></summary>
@@ -61,10 +63,12 @@ AstrBot 里每个配置文件（Profile）都在「主对话模型 ↔ 回退对
 
 打开插件面板（只读）：
 
+- 打开时播放 3 秒开屏动画（logo + 进度条），2.4 秒起淡出、3 秒移除；系统开启「减少动态效果」时直接显示面板。
 - 顶部：今日请求、实测 token、估算 token、失败数、配置文件数。
 - **配置文件分区**：每个配置文件一块，列出所有配置文件（包含今日零消耗的）。显示主模型与回退第一个、当前接力到的模型、本块已用次数 / 剩余切换次数（或距下次切换时间）、今日按模型的消耗、每个 bot 的消耗分栏，以及该配置文件下的冷却状态。
 - 各对话模型今日用量：全体模型汇总。
 - 底部：事件流（入池、出池、顺序变化、切换、冷却与失败），每条带配置文件名标签。
+- 事件流标题右侧「导出 CSV」下载 `astr-relay-YYYY-MM-DD.csv`（UTF-8 带 BOM，Excel 可直接打开）：含全局汇总、配置文件汇总、配置文件 × 模型、配置文件 × Bot × 模型、全局模型五类记录，列为调用次数、输入未缓存 / 缓存 Token、输出 Token、精确 Token 合计、估算 Token、失败次数与冷却剩余秒。
 
 </details>
 
@@ -126,7 +130,7 @@ astr接力只决定首选模型；选完之后，AstrBot 自带的“异常重�
 
 ## 问题反馈与贡献
 
-- **问题反馈**：到 [GitHub Issues](https://github.com/naliling/astr_relay/issues) 提一个 issue。为了能快速定位，请带上：涉及的配置文件名（如默认配置文件 / 某 bot 名）、模型 provider id（如 `gemini/gemini-3.5-flash-lite`）、当前轮换模式与阈值、复现步骤，以及面板右上角「导出 JSON」的导出内容（里面没有 API Key）。日志里带 `[astr接力]` 的报错也一并发上。
+- **问题反馈**：到 [GitHub Issues](https://github.com/naliling/astr_relay/issues) 提一个 issue。为了能快速定位，请带上：涉及的配置文件名（如默认配置文件 / 某 bot 名）、模型 provider id（如 `gemini/gemini-3.5-flash-lite`）、当前轮换模式与阈值、复现步骤，以及事件流标题右侧「导出 CSV」下载的对账文件（里面没有 API Key）。日志里带 `[astr接力]` 的报错也一并发上。
 - **功能建议**：同样发到 Issues，并说明你现在是怎么用的、卡在哪里——比直接说“加个功能”更容易做对。
 - **贡献代码**：Fork 本仓库，从 `main` 拉分支改完提交 PR（[Pull Requests](https://github.com/naliling/astr_relay/pulls)）。
   - 跑测试：`cd plugins/repo_relay && python -m pytest tests -q`（仅依赖 Python 标准库和 pytest，不需要真机 AstrBot）。

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-14
+
+### Added
+
+- 面板 API `GET /panel/export` 改为真正的 CSV 文件导出：返回 `text/csv; charset=utf-8`，带 UTF-8 BOM（Excel 可直接打开），并通过 `Content-Disposition: attachment; filename="astr-relay-YYYY-MM-DD.csv"` 触发浏览器下载；仍为只读 GET，不改动任何配置或状态。
+- CSV 列包含：记录类型、日期、配置文件 ID / 名称、Bot、模型名称、Provider ID、角色、是否在池中、是否当前接力、调用次数、输入未缓存 Token、输入缓存 Token、输出 Token、精确 Token 合计、估算 Token、失败次数、冷却剩余秒。覆盖五类记录：全局汇总、配置文件汇总、配置文件 × 模型、配置文件 × Bot × 模型、全局模型；所有配置文件（含今日零消耗）与全部 chat 模型都列出，精确 Token 与估算 Token 分列。
+- 面板新增 3 秒开屏动画：logo、旋转光环、标题与 3 秒进度条；2.4 秒起淡出，3 秒移除遮罩。`prefers-reduced-motion` 下跳过动画直接显示面板。
+- 新增插件图标 `logo.png`（512×512），面板开屏与标题栏显示 logo（内嵌数据，离线可用）。
+
+### Changed
+
+- 面板「导出 JSON」按钮改为「导出 CSV」，通过宿主插件页桥接的 `download()` 携带登录状态下载对账 CSV；直接访问接口也返回文件响应。
+- README 与 metadata 描述同步补充 CSV 导出与开屏动画说明；修复说明中的导出入口位置描述。
+
 ## [1.1.0] - 2026-12-14
 
 ### Added

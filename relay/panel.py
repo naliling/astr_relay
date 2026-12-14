@@ -1,18 +1,85 @@
-"""只读面板：数据全部来自轮换状态 / 账本 / 宿主模型目录，没有任何写入口。"""
+"""只读面板：数据全部来自轮换状态 / 账本 / 宿主模型目录，没有任何写入口。
+
+导出接口（GET /panel/export）返回真正的 CSV 文件（text/csv + Content-Disposition attachment），
+包含全局汇总、配置文件汇总、配置文件 × 模型、配置文件 × Bot × 模型与全局模型五类记录。
+"""
 
 from __future__ import annotations
 
+import csv
+import io
+import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import __version__
 from .policy import rotation_settings
-from . import policy as _policy
 
 try:  # 4.27.5 起有这一层；老宿主上只注册、返回原始 dict
     from astrbot.api.web import json_response as _json_response
 except Exception:
     _json_response = None
+
+try:
+    from astrbot.api.web import stream_response as _stream_response
+except Exception:
+    _stream_response = None
+
+try:
+    from starlette.responses import Response as _StarletteResponse
+except Exception:
+    _StarletteResponse = None
+
+
+CSV_COLUMNS: List[str] = [
+    "记录类型",
+    "日期",
+    "配置文件ID",
+    "配置文件名称",
+    "Bot",
+    "模型名称",
+    "Provider ID",
+    "角色",
+    "是否在池中",
+    "是否当前接力",
+    "调用次数",
+    "输入未缓存Token",
+    "输入缓存Token",
+    "输出Token",
+    "精确Token合计",
+    "估算Token",
+    "失败次数",
+    "冷却剩余秒",
+]
+
+CSV_MEDIA_TYPE = "text/csv; charset=utf-8"
+
+
+class _RawResponse:
+    """没有 starlette / astrbot.api.web 时的测试与兜底响应对象。"""
+
+    status_code = 200
+
+    def __init__(self, content: bytes, media_type: str, headers: Dict[str, str]) -> None:
+        self.body = content
+        self.media_type = media_type
+        self.headers = dict(headers)
+        self.text = content.decode("utf-8")
+
+
+def _cell(value: Any) -> str:
+    """把值转成 CSV 单元格；防止 Excel 公式注入。"""
+    text = "" if value is None else str(value)
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + text
+    return text
+
+
+def _int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 class PanelApi:
@@ -69,14 +136,20 @@ class PanelApi:
     @staticmethod
     def _model_row(provider_id: str, led: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         led = led or {}
+        in_other = _int(led.get("in_other", 0))
+        in_cached = _int(led.get("in_cached", 0))
+        out = _int(led.get("out", 0))
+        measured = led.get("measured_tokens")
+        if measured is None:
+            measured = in_other + in_cached + out
         return {
-            "requests": int(led.get("requests", 0)),
-            "in_other": int(led.get("in_other", 0)),
-            "in_cached": int(led.get("in_cached", 0)),
-            "out": int(led.get("out", 0)),
-            "measured_tokens": int(led.get("measured_tokens", 0)),
-            "est_tokens": int(led.get("est_tokens", 0)),
-            "failures": int(led.get("failures", 0)),
+            "requests": _int(led.get("requests", 0)),
+            "in_other": in_other,
+            "in_cached": in_cached,
+            "out": out,
+            "measured_tokens": _int(measured),
+            "est_tokens": _int(led.get("est_tokens", 0)),
+            "failures": _int(led.get("failures", 0)),
         }
 
     def _profile_payloads(self, ledger_snap: Dict[str, Any], now: float) -> List[Dict[str, Any]]:
@@ -121,7 +194,7 @@ class PanelApi:
                         "role": pm.get("role", ""),
                         "in_pool": True,
                         "is_current": bool(desc.get("current_provider_id") == model_id),
-                        "cooldown_remaining": int(row.get("cooldown_remaining", 0) or 0),
+                        "cooldown_remaining": _int(row.get("cooldown_remaining", 0)),
                         **self._model_row(model_id, led_row),
                     }
                 )
@@ -136,13 +209,13 @@ class PanelApi:
                         "role": "",
                         "in_pool": False,
                         "is_current": False,
-                        "cooldown_remaining": int(row.get("cooldown_remaining", 0) or 0),
+                        "cooldown_remaining": _int(row.get("cooldown_remaining", 0)),
                         **self._model_row(model_id, led_row),
                     }
                 )
             models.sort(
                 key=lambda r: (0 if r.get("role") == "主模型" else 1 if r.get("role") == "回退第一个" else 2),
-                 reverse=False,
+                reverse=False,
             )
 
             bots_out: List[Dict[str, Any]] = []
@@ -177,10 +250,10 @@ class PanelApi:
                     "remaining_tokens": desc.get("remaining_tokens"),
                     "next_switch_seconds": desc.get("next_switch_seconds"),
                     "used_in_block": desc.get("used_in_block", 0),
-                    "requests": int(led.get("requests", 0)),
-                    "measured_tokens": int(led.get("measured_tokens", 0)),
-                    "est_tokens": int(led.get("est_tokens", 0)),
-                    "failures": int(led.get("failures", 0)),
+                    "requests": _int(led.get("requests", 0)),
+                    "measured_tokens": _int(led.get("measured_tokens", 0)),
+                    "est_tokens": _int(led.get("est_tokens", 0)),
+                    "failures": _int(led.get("failures", 0)),
                     "models": models,
                     "bots": bots_out,
                 }
@@ -193,7 +266,6 @@ class PanelApi:
         now = time.time()
         ledger = plugin.ledger.snapshot(now=now)
         catalog_rows = plugin.pool.snapshot(now=now)
-        catalog_by = {row["provider_id"]: row for row in catalog_rows}
         ledger_by = {row["provider_id"]: row for row in ledger.get("models") or []}
         deltas = plugin.state.data.get("last_delta") or {}
 
@@ -207,15 +279,15 @@ class PanelApi:
             models.append(
                 {
                     **row,
-                    "requests": int(led.get("requests", 0)),
-                    "in_other": int(led.get("in_other", 0)),
-                    "in_cached": int(led.get("in_cached", 0)),
-                    "out": int(led.get("out", 0)),
-                    "measured_tokens": int(led.get("measured_tokens", 0)),
-                    "est_tokens": int(led.get("est_tokens", 0)),
-                    "ledger_failures": int(led.get("failures", 0)),
-                    "delta_requests": int((delta or {}).get("requests", 0)),
-                    "delta_tokens": int((delta or {}).get("measured_tokens", 0)),
+                    "requests": _int(led.get("requests", 0)),
+                    "in_other": _int(led.get("in_other", 0)),
+                    "in_cached": _int(led.get("in_cached", 0)),
+                    "out": _int(led.get("out", 0)),
+                    "measured_tokens": _int(led.get("measured_tokens", 0)),
+                    "est_tokens": _int(led.get("est_tokens", 0)),
+                    "ledger_failures": _int(led.get("failures", 0)),
+                    "delta_requests": _int((delta or {}).get("requests", 0)),
+                    "delta_tokens": _int((delta or {}).get("measured_tokens", 0)),
                     "in_pool": True,
                 }
             )
@@ -234,15 +306,15 @@ class PanelApi:
                     "failures": 0,
                     "cooldown_remaining": 0,
                     "last_error": "",
-                    "requests": int(led.get("requests", 0)),
-                    "in_other": int(led.get("in_other", 0)),
-                    "in_cached": int(led.get("in_cached", 0)),
-                    "out": int(led.get("out", 0)),
-                    "measured_tokens": int(led.get("measured_tokens", 0)),
-                    "est_tokens": int(led.get("est_tokens", 0)),
-                    "ledger_failures": int(led.get("failures", 0)),
-                    "delta_requests": int((delta or {}).get("requests", 0)),
-                    "delta_tokens": int((delta or {}).get("measured_tokens", 0)),
+                    "requests": _int(led.get("requests", 0)),
+                    "in_other": _int(led.get("in_other", 0)),
+                    "in_cached": _int(led.get("in_cached", 0)),
+                    "out": _int(led.get("out", 0)),
+                    "measured_tokens": _int(led.get("measured_tokens", 0)),
+                    "est_tokens": _int(led.get("est_tokens", 0)),
+                    "ledger_failures": _int(led.get("failures", 0)),
+                    "delta_requests": _int((delta or {}).get("requests", 0)),
+                    "delta_tokens": _int((delta or {}).get("measured_tokens", 0)),
                     "in_pool": False,
                 }
             )
@@ -257,10 +329,10 @@ class PanelApi:
             "last_sync": getattr(getattr(plugin, "router", None), "_last_sync", 0.0),
             "sync_interval": getattr(plugin, "sync_interval", 600.0),
             "totals": {
-                "requests": ledger.get("total_requests", 0),
-                "measured_tokens": ledger.get("total_tokens", 0),
-                "est_tokens": ledger.get("total_est_tokens", 0),
-                "failures": ledger.get("total_failures", 0),
+                "requests": _int(ledger.get("total_requests", 0)),
+                "measured_tokens": _int(ledger.get("total_tokens", 0)),
+                "est_tokens": _int(ledger.get("total_est_tokens", 0)),
+                "failures": _int(ledger.get("total_failures", 0)),
                 "models_total": len(catalog_rows),
                 "profiles_total": len(profiles),
             },
@@ -272,6 +344,187 @@ class PanelApi:
             "bots": ledger.get("bots") or {},
             "config": self._config_payload(),
         }
+
+    # ── CSV 导出 ──────────────────────────────────────────────────
+    @staticmethod
+    def _csv_row(
+        kind: str,
+        day: str,
+        *,
+        profile_id: Any = "",
+        profile_name: Any = "",
+        bot: Any = "",
+        model: Any = "",
+        provider_id: Any = "",
+        role: Any = "",
+        in_pool: Any = "",
+        is_current: Any = "",
+        requests: Any = 0,
+        in_other: Any = 0,
+        in_cached: Any = 0,
+        out: Any = 0,
+        measured: Any = None,
+        est: Any = 0,
+        failures: Any = 0,
+        cooldown: Any = 0,
+    ) -> List[str]:
+        in_other, in_cached, out = _int(in_other), _int(in_cached), _int(out)
+        if measured is None:
+            measured = in_other + in_cached + out
+        return [
+            _cell(kind),
+            _cell(day),
+            _cell(profile_id),
+            _cell(profile_name),
+            _cell(bot),
+            _cell(model),
+            _cell(provider_id),
+            _cell(role),
+            _cell(in_pool),
+            _cell(is_current),
+            _cell(_int(requests)),
+            _cell(in_other),
+            _cell(in_cached),
+            _cell(out),
+            _cell(_int(measured)),
+            _cell(_int(est)),
+            _cell(_int(failures)),
+            _cell(_int(cooldown)),
+        ]
+
+    def csv_bytes(self, payload: Optional[Dict[str, Any]] = None) -> bytes:
+        payload = payload if payload is not None else self.payload()
+        day = str(payload.get("day") or "")
+        buf = io.StringIO(newline="")
+        writer = csv.writer(buf, lineterminator="\r\n")
+        writer.writerow(CSV_COLUMNS)
+
+        models = payload.get("models") or []
+        profiles = payload.get("profiles") or []
+        totals = payload.get("totals") or {}
+
+        def sum_key(rows: List[Dict[str, Any]], key: str) -> int:
+            return sum(_int(r.get(key, 0)) for r in rows)
+
+        # 1) 全局汇总
+        writer.writerow(
+            self._csv_row(
+                "全局汇总",
+                day,
+                requests=totals.get("requests", 0),
+                in_other=sum_key(models, "in_other"),
+                in_cached=sum_key(models, "in_cached"),
+                out=sum_key(models, "out"),
+                measured=totals.get("measured_tokens", 0),
+                est=totals.get("est_tokens", 0),
+                failures=totals.get("failures", 0),
+            )
+        )
+
+        # 2) 配置文件汇总 + 配置文件 × 模型 + 配置文件 × Bot × 模型
+        for p in profiles:
+            p_models = p.get("models") or []
+            writer.writerow(
+                self._csv_row(
+                    "配置文件汇总",
+                    day,
+                    profile_id=p.get("profile_id", ""),
+                    profile_name=p.get("name", ""),
+                    requests=p.get("requests", 0),
+                    in_other=sum_key(p_models, "in_other"),
+                    in_cached=sum_key(p_models, "in_cached"),
+                    out=sum_key(p_models, "out"),
+                    measured=p.get("measured_tokens", 0),
+                    est=p.get("est_tokens", 0),
+                    failures=p.get("failures", 0),
+                )
+            )
+            for m in p_models:
+                writer.writerow(
+                    self._csv_row(
+                        "配置文件模型",
+                        day,
+                        profile_id=p.get("profile_id", ""),
+                        profile_name=p.get("name", ""),
+                        model=m.get("model", ""),
+                        provider_id=m.get("provider_id", ""),
+                        role=m.get("role", ""),
+                        in_pool="是" if m.get("in_pool") else "否",
+                        is_current="是" if m.get("is_current") else "否",
+                        requests=m.get("requests", 0),
+                        in_other=m.get("in_other", 0),
+                        in_cached=m.get("in_cached", 0),
+                        out=m.get("out", 0),
+                        measured=m.get("measured_tokens", 0),
+                        est=m.get("est_tokens", 0),
+                        failures=m.get("failures", 0),
+                        cooldown=m.get("cooldown_remaining", 0),
+                    )
+                )
+            for b in p.get("bots") or []:
+                for m in b.get("models") or []:
+                    writer.writerow(
+                        self._csv_row(
+                            "配置文件Bot模型",
+                            day,
+                            profile_id=p.get("profile_id", ""),
+                            profile_name=p.get("name", ""),
+                            bot=b.get("bot", ""),
+                            model=m.get("model", ""),
+                            provider_id=m.get("provider_id", ""),
+                            requests=m.get("requests", 0),
+                            in_other=m.get("in_other", 0),
+                            in_cached=m.get("in_cached", 0),
+                            out=m.get("out", 0),
+                            measured=m.get("measured_tokens", 0),
+                            est=m.get("est_tokens", 0),
+                            failures=m.get("failures", 0),
+                        )
+                    )
+
+        # 3) 全局模型（宿主目录里的全部 chat 模型 + 账本里出现过的模型）
+        for m in models:
+            writer.writerow(
+                self._csv_row(
+                    "全局模型",
+                    day,
+                    model=m.get("model", ""),
+                    provider_id=m.get("provider_id", ""),
+                    in_pool="是" if m.get("in_pool", True) else "否",
+                    requests=m.get("requests", 0),
+                    in_other=m.get("in_other", 0),
+                    in_cached=m.get("in_cached", 0),
+                    out=m.get("out", 0),
+                    measured=m.get("measured_tokens", 0),
+                    est=m.get("est_tokens", 0),
+                    failures=m.get("ledger_failures", m.get("failures", 0)),
+                    cooldown=m.get("cooldown_remaining", 0),
+                )
+            )
+
+        return ("\ufeff" + buf.getvalue()).encode("utf-8")
+
+    @staticmethod
+    def csv_filename(payload: Optional[Dict[str, Any]] = None) -> str:
+        day = str((payload or {}).get("day") or "")
+        safe = re.sub(r"[^0-9A-Za-z_-]", "", day)[:24] or "today"
+        return f"astr-relay-{safe}.csv"
+
+    def export_response(self) -> Any:
+        payload = self.payload()
+        data = self.csv_bytes(payload)
+        filename = self.csv_filename(payload)
+        headers = {
+            "Content-Type": CSV_MEDIA_TYPE,
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        }
+        if _stream_response is not None:
+            return _stream_response([data], content_type=CSV_MEDIA_TYPE, headers=headers)
+        if _StarletteResponse is not None:
+            return _StarletteResponse(content=data, media_type=CSV_MEDIA_TYPE, headers=headers)
+        return _RawResponse(data, CSV_MEDIA_TYPE, headers)
 
     # ── handlers ──────────────────────────────────────────────────
     async def h_overview(self, *args: Any, **kwargs: Any) -> Any:
@@ -286,4 +539,4 @@ class PanelApi:
         )
 
     async def h_export(self, *args: Any, **kwargs: Any) -> Any:
-        return self._respond(self.payload())
+        return self.export_response()

@@ -1,4 +1,6 @@
 import asyncio
+import csv
+import io
 
 from relay import __version__
 from relay.ledger import Ledger
@@ -115,3 +117,143 @@ def test_handlers_return_payload(tmp_path):
     assert isinstance(result, dict)
     assert result["version"] == __version__
     assert "profiles" in result
+
+
+def _seed_ledger(plugin):
+    plugin.ledger.record_request("a", model="m1", bot="露娜#123", profile_id="p1", profile_name="露娜")
+    plugin.ledger.record_usage(
+        "a", input_other=100, input_cached=5, output=50, model="m1",
+        bot="露娜#123", profile_id="p1", profile_name="露娜",
+    )
+    plugin.ledger.record_request("b", model="m2", bot="露娜#123", profile_id="p1", profile_name="露娜")
+    plugin.ledger.record_estimate(
+        "b", chars=90, model="m2", bot="露娜#123", profile_id="p1", profile_name="露娜",
+    )
+    plugin.ledger.record_failure(
+        "b", model="m2", bot="露娜#123", profile_id="p1", profile_name="露娜",
+    )
+
+
+def test_csv_bytes_has_bom_and_expected_columns(tmp_path):
+    api = PanelApi(FakePlugin(tmp_path))
+    data = api.csv_bytes()
+    assert data.startswith(b"\xef\xbb\xbf")
+    text = data.decode("utf-8-sig")
+    header = text.splitlines()[0].split(",")
+    assert header[:6] == ["记录类型", "日期", "配置文件ID", "配置文件名称", "Bot", "模型名称"]
+    for col in ("调用次数", "精确Token合计", "估算Token", "失败次数", "冷却剩余秒"):
+        assert col in header
+
+
+def test_csv_covers_all_profiles_models_bots_and_totals(tmp_path):
+    plugin = FakePlugin(tmp_path)
+    _seed_ledger(plugin)
+    api = PanelApi(plugin)
+    rows = list(csv.DictReader(io.StringIO(api.csv_bytes().decode("utf-8-sig"))))
+
+    kinds = [r["记录类型"] for r in rows]
+    assert kinds.count("全局汇总") == 1
+    assert kinds.count("配置文件汇总") == 2  # p1 有消耗，p2 零消耗也列出
+    assert "配置文件模型" in kinds and "配置文件Bot模型" in kinds and "全局模型" in kinds
+
+    total = rows[0]
+    assert total["记录类型"] == "全局汇总"
+    assert total["调用次数"] == "2"
+    assert total["输入未缓存Token"] == "100"
+    assert total["输入缓存Token"] == "5"
+    assert total["输出Token"] == "50"
+    assert total["精确Token合计"] == "155"
+    assert total["估算Token"] == "30"
+    assert total["失败次数"] == "1"
+
+    profs = {r["配置文件ID"]: r for r in rows if r["记录类型"] == "配置文件汇总"}
+    assert set(profs) == {"p1", "p2"}
+    p1 = profs["p1"]
+    assert p1["调用次数"] == "2"
+    assert p1["精确Token合计"] == "155"
+    assert p1["估算Token"] == "30"
+    assert p1["失败次数"] == "1"
+    assert profs["p2"]["调用次数"] == "0" and profs["p2"]["精确Token合计"] == "0"
+
+    p1_models = {r["Provider ID"]: r for r in rows if r["记录类型"] == "配置文件模型" and r["配置文件ID"] == "p1"}
+    assert set(p1_models) == {"a", "b"}
+    assert p1_models["a"]["角色"] == "主模型"
+    assert p1_models["a"]["模型名称"] == "m1"
+    assert p1_models["a"]["调用次数"] == "1"
+    assert p1_models["a"]["精确Token合计"] == "155"
+    assert p1_models["a"]["是否在池中"] == "是"
+    assert p1_models["a"]["是否当前接力"] == "是"
+    assert p1_models["b"]["角色"] == "回退第一个"
+    assert p1_models["b"]["估算Token"] == "30"
+    assert p1_models["b"]["失败次数"] == "1"
+
+    bot_rows = [r for r in rows if r["记录类型"] == "配置文件Bot模型"]
+    assert any(
+        r["Bot"] == "露娜#123" and r["Provider ID"] == "a" and r["精确Token合计"] == "155"
+        for r in bot_rows
+    )
+
+    global_models = {r["Provider ID"]: r for r in rows if r["记录类型"] == "全局模型"}
+    assert {"a", "b"} <= set(global_models)
+    assert global_models["a"]["精确Token合计"] == "155"
+    assert global_models["b"]["估算Token"] == "30"
+    assert global_models["b"]["失败次数"] == "1"
+
+
+async def _response_body(resp):
+    if hasattr(resp, "body_iterator"):
+        chunks = []
+        async for chunk in resp.body_iterator:
+            if isinstance(chunk, str):
+                chunk = chunk.encode("utf-8")
+            chunks.append(bytes(chunk))
+        return b"".join(chunks)
+    body = getattr(resp, "body", None)
+    if isinstance(body, (bytes, bytearray)):
+        return bytes(body)
+    if hasattr(resp, "text"):
+        return resp.text.encode("utf-8")
+    raise AssertionError("unexpected response type: " + type(resp).__name__)
+
+
+def test_export_handler_returns_csv_attachment(tmp_path):
+    plugin = FakePlugin(tmp_path)
+    _seed_ledger(plugin)
+    api = PanelApi(plugin)
+    resp = asyncio.run(api.h_export())
+    headers = {str(k).lower(): str(v) for k, v in resp.headers.items()}
+    assert "text/csv" in headers.get("content-type", "")
+    disposition = headers.get("content-disposition", "")
+    assert disposition.startswith("attachment;")
+    assert disposition.endswith('.csv"')
+    body = asyncio.run(_response_body(resp))
+    assert body.startswith(b"\xef\xbb\xbf")
+    rows = list(csv.DictReader(io.StringIO(body.decode("utf-8-sig"))))
+    assert rows[0]["记录类型"] == "全局汇总"
+    assert any(r["记录类型"] == "配置文件汇总" and r["配置文件ID"] == "p2" for r in rows)
+
+
+def test_csv_cell_neutralizes_formula_and_handles_quotes(tmp_path):
+    from relay.panel import _cell
+
+    assert _cell("=1+1") == "'=1+1"
+    assert _cell("+cmd") == "'+cmd"
+    assert _cell("-3") == "'-3"
+    assert _cell("@SUM") == "'@SUM"
+    assert _cell("正常") == "正常"
+
+    plugin = FakePlugin(tmp_path)
+    plugin.ledger.record_request("a", model="m1", profile_id="weird", profile_name='=evil,"quote"')
+    api = PanelApi(plugin)
+    rows = list(csv.DictReader(io.StringIO(api.csv_bytes().decode("utf-8-sig"))))
+    weird = [r for r in rows if r["记录类型"] == "配置文件汇总" and r["配置文件ID"] == "weird"][0]
+    assert weird["配置文件名称"] == "\'=evil,\"quote\""
+
+
+def test_csv_filename_uses_day(tmp_path):
+    plugin = FakePlugin(tmp_path)
+    payload = plugin.panel_placeholder = None
+    api = PanelApi(plugin)
+    name = api.csv_filename({"day": "2026-12-14"})
+    assert name == "astr-relay-2026-12-14.csv"
+    assert api.csv_filename({"day": ""}) == "astr-relay-today.csv"
