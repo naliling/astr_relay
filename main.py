@@ -1,0 +1,186 @@
+"""astr接力 —— AstrBot 适配层。
+
+装上即用：自动发现已配置的 chat provider，按当日用量赤字轮换；每 10 分钟
+重新对一次账并跟随宿主顺序；配置项与面板都没有选模型的入口。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, List, Optional
+
+from astrbot.api import logger
+from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.star import Context, Star
+
+from .relay import __version__
+from .relay.ledger import Ledger
+from .relay.panel import PanelApi
+from .relay.policy import ModelPool
+from .relay.router import Router, SYNC_INTERVAL
+from .relay.state import StateStore
+
+PLUGIN_NAME = "astrbot_plugin_astr_relay"
+DATA_DIR_NAME = "astr_relay"
+
+
+class AstrRelayPlugin(Star):
+    def __init__(self, context: Context, config: Optional[dict] = None) -> None:
+        super().__init__(context)
+        self.context = context
+        self.config = config if config is not None else {}
+        self.plugin_name = PLUGIN_NAME
+        self.sync_interval = SYNC_INTERVAL
+        self.data_dir = self._resolve_data_dir()
+        self.pool = ModelPool()
+        self.ledger = Ledger(self.data_dir, reset_hour=self._reset_hour())
+        self.state = StateStore(self.data_dir)
+        self.router = Router(self)
+        self.panel = PanelApi(self)
+        self._task: Optional[asyncio.Task] = None
+        self._registered: List[str] = []
+
+    # ── 配置（只有三个开关，都不是选模型）────────────────────────
+    @property
+    def enabled(self) -> bool:
+        try:
+            return bool(self.config.get("enable", True))
+        except Exception:
+            return True
+
+    @property
+    def quota_guard(self) -> bool:
+        try:
+            return bool(self.config.get("quota_guard", True))
+        except Exception:
+            return True
+
+    def _reset_hour(self) -> int:
+        try:
+            return int(self.config.get("day_reset_hour", 0)) % 24
+        except Exception:
+            return 0
+
+    @staticmethod
+    def _resolve_data_dir() -> Path:
+        try:
+            from astrbot.core.utils.astrbot_path import get_astrbot_data_path
+
+            base = Path(get_astrbot_data_path())
+        except Exception:
+            base = Path("data")
+        path = base / "plugin_data" / DATA_DIR_NAME
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
+        return path
+
+    # ── 生命周期 ──────────────────────────────────────────────────
+    async def initialize(self) -> None:
+        self.ledger.begin()
+        self.router.sync(force=True)
+        await self._backfill()
+        self.router.sync(force=True)
+        self._registered = self.panel.register(self.context)
+        self._task = asyncio.create_task(self._loop())
+
+    async def terminate(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except Exception:
+                pass
+            self._task = None
+
+    async def _backfill(self) -> None:
+        """只读宿主 provider_stats，并入本插件启动之前的今日数据。"""
+        get_db = getattr(self.context, "get_db", None)
+        if not callable(get_db):
+            return
+        try:
+            from sqlmodel import select
+
+            from astrbot.core.db.po import ProviderStat
+        except Exception:
+            return
+        started = self.ledger.started_at or time.time()
+        boundary = self.ledger.day_start(started)
+        try:
+            async with get_db().get_db() as session:
+                result = await session.execute(
+                    select(ProviderStat).where(
+                        ProviderStat.created_at >= datetime.fromtimestamp(boundary)
+                    )
+                )
+                rows = list(result.scalars().all())
+        except Exception:
+            return
+        items = []
+        for row in rows:
+            try:
+                created = row.created_at.timestamp() if row.created_at else 0.0
+            except Exception:
+                created = 0.0
+            items.append(
+                {
+                    "provider_id": getattr(row, "provider_id", "") or "",
+                    "model": getattr(row, "provider_model", "") or "",
+                    "in_other": getattr(row, "token_input_other", 0) or 0,
+                    "in_cached": getattr(row, "token_input_cached", 0) or 0,
+                    "out": getattr(row, "token_output", 0) or 0,
+                    "status": getattr(row, "status", "") or "",
+                    "created_at": created,
+                }
+            )
+        try:
+            merged = self.ledger.backfill(items)
+            if merged:
+                logger.info(f"[astr接力] 补账 {merged} 条今日记录")
+        except Exception:
+            pass
+
+    async def _loop(self) -> None:
+        last_check = time.time()
+        while True:
+            try:
+                await asyncio.sleep(5)
+                now = time.time()
+                if self.ledger._day and self.ledger.day_key(now) != self.ledger._day:
+                    self.ledger.begin(now)
+                    self.pool.reset_day()
+                    self.ledger.prune(now=now)
+                    self.router.note("day", "日切：" + self.ledger.day_key(now))
+                if now - last_check >= self.sync_interval:
+                    self.router.sync(force=True, now=now)
+                    last_check = now
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(f"[astr接力] 巡检出错: {exc}")
+
+    # ── 事件接线 ──────────────────────────────────────────────────
+    @filter.event_message_type(filter.EventMessageType.ALL)
+    async def on_message(self, event: AstrMessageEvent) -> None:
+        try:
+            await self.router.on_event(event)
+        except Exception as exc:
+            logger.warning(f"[astr接力] 选模型出错: {exc}")
+
+    @filter.on_llm_request()
+    async def on_llm_request(self, event: AstrMessageEvent, req: Any = None) -> None:
+        try:
+            await self.router.on_llm_request(event, req)
+        except Exception as exc:
+            logger.warning(f"[astr接力] 计数出错: {exc}")
+
+    @filter.on_llm_response()
+    async def on_llm_response(self, event: AstrMessageEvent, response: Any = None) -> None:
+        try:
+            await self.router.on_llm_response(event, response)
+        except Exception as exc:
+            logger.warning(f"[astr接力] 归因出错: {exc}")

@@ -1,0 +1,20 @@
+{
+  "enable": {
+    "description": "总开关",
+    "hint": "关闭后立即回到 AstrBot 原来的对话模型，不写任何配置",
+    "type": "bool",
+    "default": true
+  },
+  "day_reset_hour": {
+    "description": "额度日切时间",
+    "hint": "几点重置当日用量与接力比例（0-23），默认 0 点",
+    "type": "int",
+    "default": 0
+  },
+  "quota_guard": {
+    "description": "额度保护",
+    "hint": "遇到限流 / 余额不足时立刻冷却并临时降权（默认开）",
+    "type": "bool",
+    "default": true
+  }
+}

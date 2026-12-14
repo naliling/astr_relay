@@ -1,0 +1,32 @@
+name: astrbot_plugin_astr_relay
+display_name: astr接力
+short_desc: 对话模型在两个站点间自动接力，一天里轮流分担，谁用超了就让位。
+desc: |
+  对话模型不该只有一个。astr接力让 AstrBot 的对话模型在两个站点之间轮流上场：
+  按当日用量自动分配，等额时严格交替，谁快用超了就把下一棒交给另一个。
+  装上就生效，不需要发任何指令；停用时立刻回到你原来的模型，什么都不留下。
+
+  它只决定一件事：这一次对话请求由哪个已配置的对话模型来回答。
+  语音、识图、向量、上下文压缩一概不碰，不改 AstrBot 的设置，也不写别的插件的数据。
+
+  自动发现、每 10 分钟跟随一次你在 AstrBot 里改的模型顺序；账按对话模型记，
+  在插件面板里只读查看今日用量与增减。
+version: 0.1.0
+author: 娜莉灵
+repo: https://github.com/naliling/astr_relay
+astrbot_version: ">4.27.5"
+support_platforms:
+  - aiocqhttp
+  - qq_official
+tags:
+  - 对话模型
+  - 模型轮换
+  - 自动接力
+  - 配额均衡
+  - 用量统计
+views:
+  - name: panel
+    target: plugin_page
+    title: astr接力
+    description: 只读面板：今日各对话模型用量、接力比例、增减与事件流；没有选模型的入口
+    version: 1
