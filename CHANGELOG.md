@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.5] - 2026-12-15
+
+### Added
+
+- **新增第五种轮换模式 `deepseek`（省钱避峰）。** 改动：轮换模式枚举从四种扩到五种（tokens/count/time/day/deepseek）；`_conf_schema.json` 的 `rotate_mode` 增加 `deepseek` 选项和标签；`relay/policy.py` 新增 `is_deepseek_provider()`、`is_deepseek_peak()`、`deepseek_next_switch_seconds()`，并在 `_compute_index()` 与 `describe()` 中支持该模式。行为：DeepSeek 官方峰时（北京时间周一至周五 09:00–12:00、14:00–18:00，即 UTC 01–04、06–10）自动改用池内非 deepseek 模型，谷时（含全部周末）用 deepseek 享受半价。识别：provider_id 或模型名含 `deepseek` 即自动判定，不新增任何选模型配置项。原因/需求：用户要求加 deepseek 模式并避开 1–5 工作日峰谷、保证实用性。理由：DeepSeek 官方错峰价恰好是高峰的一半，按官方峰谷自动切换能直接省钱；固定用 UTC 判定、不读系统时区，避免用户机器时区不同导致切换错位。边界：不做中国法定节假日表——节假日若落在工作日高峰段会走备用模型，只是少省一点，不影响避峰目标且零依赖；池内无 deepseek 或无备用模型时退化为单模型/保持主模型，保证永远能用；峰/谷切换倒计时显示在面板。此模式为新增选项，默认模式仍是 count，不改动已有四种模式和任何用户配置。
+
+### 测试
+
+- 全量 `python -m pytest tests -q`：**68 passed（RAN 68 / FAIL 0 / ERR 0）**，compileall 通过。
+- 新增 deepseek 模式 5 条回归：provider_id/模型名识别、官方峰谷 UTC 判定（含周末全谷）、峰时用备用/谷时用 deepseek、deepseek 在备用位的反向池、无 deepseek 时保持主模型退化。
 ## [1.1.4] - 2026-12-14
 
 ### Fixed

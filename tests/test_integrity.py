@@ -11,7 +11,7 @@ def test_version_consistency():
     assert "version: " + relay.__version__ in meta
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "## [" + relay.__version__ + "]" in changelog
-    assert relay.__version__ == "1.1.4"
+    assert relay.__version__ == "1.1.5"
 
 
 def test_config_has_four_modes_and_no_model_selection():
@@ -21,7 +21,7 @@ def test_config_has_four_modes_and_no_model_selection():
         "rotate_mode", "rotate_count", "rotate_tokens", "rotate_minutes", "rotate_days",
     }
     assert conf["rotate_mode"]["default"] == "count"
-    assert set(conf["rotate_mode"]["options"]) == {"count", "tokens", "time", "day"}
+    assert set(conf["rotate_mode"]["options"]) == {"count", "tokens", "time", "day", "deepseek"}
     assert conf["rotate_count"]["default"] == 25
     assert conf["rotate_count"]["condition"] == {"rotate_mode": "count"}
     assert conf["rotate_tokens"]["condition"] == {"rotate_mode": "tokens"}

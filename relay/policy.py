@@ -5,6 +5,7 @@
 - count（次）：当前模型连续服务达到次数后切换下一个模型（默认 25 次）
 - time（时分）：每 N 分钟切换一次（默认 360 = 6 小时），按日切时刻对齐
 - day（天）：每 N 天切换一次（默认 1 天）
+- deepseek（省钱）：DeepSeek 官方峰时用备用模型、谷时用 deepseek（自动按 provider_id 识别，不加配置项）
 
 池子固定为 [主对话模型, 回退对话模型的第一个]，来回循环；
 主模型留空时取宿主第一个 chat 模型；回退第一个为空或与主模型相同时退化成单模型。
@@ -18,22 +19,28 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 CHAT_PROVIDER_TYPE = "chat_completion"
-MODES = ("tokens", "count", "time", "day")
+MODES = ("tokens", "count", "time", "day", "deepseek")
 MODE_LABELS = {
     "tokens": "按 Token",
     "count": "按次",
     "time": "按时分",
     "day": "按天",
+    "deepseek": "DeepSeek 省钱（避峰）",
 }
 DEFAULT_MODE = "count"
 DEFAULT_COUNT = 25
 DEFAULT_TOKENS = 1_000_000
 DEFAULT_MINUTES = 360
 DEFAULT_DAYS = 1
+
+# DeepSeek 官方高峰：UTC 01:00-04:00 与 06:00-10:00，周一至周五（中国法定节假日除外）；
+# 即北京时间工作日 09:00-12:00、14:00-18:00，其余时间和周末为谷（半价）。固定 UTC 判断，不依赖系统时区。
+DEEPSEEK_PEAK_WINDOWS_UTC = ((1, 4), (6, 10))
+DEEPSEEK_HINT = "deepseek"
 
 QUOTA_HINTS = (
     "429",
@@ -168,6 +175,37 @@ def rotation_settings(config: Any) -> Dict[str, Any]:
         "minutes": _int("rotate_minutes", DEFAULT_MINUTES, 1, 60 * 24 * 365),
         "days": _int("rotate_days", DEFAULT_DAYS, 1, 3650),
     }
+
+
+def is_deepseek_provider(provider_id: str, model: str = "") -> bool:
+    """自动识别 deepseek：provider_id 或模型名含 deepseek（不区分大小写），无需选模型配置项。"""
+    return DEEPSEEK_HINT in (str(provider_id or "") + " " + str(model or "")).lower()
+
+
+def is_deepseek_peak(now: float) -> bool:
+    """按 DeepSeek 官方规则判断当前是否为高峰（贵）时段：UTC 工作日 01-04、06-10 点。"""
+    try:
+        utc = datetime.fromtimestamp(float(now), timezone.utc)
+    except Exception:
+        return False
+    if utc.weekday() >= 5:  # 周六周日全天空闲
+        return False
+    return any(start <= utc.hour < end for start, end in DEEPSEEK_PEAK_WINDOWS_UTC)
+
+
+def deepseek_next_switch_seconds(now: float):
+    """距离下一次 DeepSeek 峰/谷切换还有多少秒，供面板显示；算不出来返回 None。"""
+    try:
+        utc = datetime.fromtimestamp(float(now), timezone.utc)
+        target = not is_deepseek_peak(now)
+        cur = utc.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+        for _ in range(24 * 8):
+            if is_deepseek_peak(cur.timestamp()) == target:
+                return max(0.0, cur.timestamp() - float(now))
+            cur += timedelta(hours=1)
+    except Exception:
+        return None
+    return None
 
 
 def day_ordinal(day_key: str) -> int:
@@ -431,9 +469,18 @@ class ProfileRotations:
         days: int,
         ordinal: int,
         pool_len: int,
+        pool: Sequence[str] = (),
     ) -> int:
         if pool_len <= 1:
             return 0
+        if mode == "deepseek":
+            deep_idxs = [i for i, pid in enumerate(pool) if is_deepseek_provider(pid, "")]
+            if not deep_idxs:
+                return 0  # 池内无 deepseek：保持主模型，退化不影响可用性
+            if is_deepseek_peak(now):
+                others = [i for i in range(len(pool)) if i not in deep_idxs]
+                return others[0] if others else 0  # 峰时：避开 deepseek，用另一个
+            return deep_idxs[0]  # 谷时：用 deepseek 省一半
         if mode == "time":
             elapsed = max(0.0, float(now) - float(day_start))
             block = int(elapsed // max(60.0, float(minutes) * 60.0))
@@ -483,6 +530,7 @@ class ProfileRotations:
             days=settings["days"],
             ordinal=ordinal,
             pool_len=pool_len,
+            pool=pool,
         )
         if idx != int(state.get("index", 0) or 0):
             state["count"] = 0
@@ -609,6 +657,7 @@ class ProfileRotations:
             days=settings["days"],
             ordinal=ordinal,
             pool_len=pool_len,
+            pool=pool,
         )
         state["index"] = idx
         current_id = pool[idx] if pool else ""
@@ -623,6 +672,8 @@ class ProfileRotations:
             block = max(60.0, float(settings["minutes"]) * 60.0)
             elapsed = max(0.0, float(now) - float(day_start))
             next_switch_seconds = block - (elapsed % block)
+        elif mode == "deepseek" and len(pool) > 1:
+            next_switch_seconds = deepseek_next_switch_seconds(now)
         elif mode == "day" and len(pool) > 1:
             anchor = state.get("anchor_day")
             if anchor is None:

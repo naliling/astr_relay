@@ -8,6 +8,8 @@ from relay.policy import (
     pool_ids,
     read_profile_models,
     rotation_settings,
+    is_deepseek_peak,
+    is_deepseek_provider,
 )
 
 
@@ -208,3 +210,61 @@ def test_rotation_state_roundtrip():
     other.load(dumped)
     assert other.get("p")["index"] == 1
     assert other.get("p")["pool"] == ["a", "b"]
+
+
+def test_deepseek_provider_detection():
+    assert is_deepseek_provider("deepseek-offro/deepseek-flash")
+    assert is_deepseek_provider("x", "DeepSeek-V4-Pro")
+    assert not is_deepseek_provider("gemini/gemini-flash", "gemini")
+
+
+def test_deepseek_peak_matches_official_utc_windows():
+    # 北京时间 2026-12-14 是周一；本地 _ts 生成的是北京时间
+    assert is_deepseek_peak(_ts(2026, 12, 14, 10))   # 北京 10 点 = UTC 02，峰
+    assert is_deepseek_peak(_ts(2026, 12, 14, 15))   # 北京 15 点 = UTC 07，峰
+    assert not is_deepseek_peak(_ts(2026, 12, 14, 13))  # 北京 13 点 = UTC 05，谷
+    assert not is_deepseek_peak(_ts(2026, 12, 14, 20))  # 北京 20 点 = UTC 12，谷
+    assert not is_deepseek_peak(_ts(2026, 12, 19, 10))  # 周六全天谷
+
+
+def _deepseek_catalog():
+    return ProviderCatalog()
+
+
+def test_deepseek_mode_peak_uses_backup_valley_uses_deepseek():
+    cat = _catalog(
+        FakeProvider("deepseek-offro/deepseek-flash", "flash"),
+        FakeProvider("gemini/gemini-flash", "gem"),
+    )
+    rot = ProfileRotations()
+    rot.sync_profile("p", name="P", main="deepseek-offro/deepseek-flash", fallbacks=["gemini/gemini-flash"])
+    settings = _settings("deepseek")
+    peak = rot.pick("p", catalog=cat, settings=settings, now=_ts(2026, 12, 14, 10), day_key="2026-12-14", day_start=0)
+    assert peak.provider_id == "gemini/gemini-flash"
+    valley = rot.pick("p", catalog=cat, settings=settings, now=_ts(2026, 12, 14, 13), day_key="2026-12-14", day_start=0)
+    assert valley.provider_id == "deepseek-offro/deepseek-flash"
+    weekend = rot.pick("p", catalog=cat, settings=settings, now=_ts(2026, 12, 19, 10), day_key="2026-12-19", day_start=0)
+    assert weekend.provider_id == "deepseek-offro/deepseek-flash"
+
+
+def test_deepseek_mode_works_when_deepseek_is_backup():
+    cat = _catalog(
+        FakeProvider("gemini/gemini-flash", "gem"),
+        FakeProvider("deepseek-offro/deepseek-flash", "flash"),
+    )
+    rot = ProfileRotations()
+    rot.sync_profile("p", name="P", main="gemini/gemini-flash", fallbacks=["deepseek-offro/deepseek-flash"])
+    settings = _settings("deepseek")
+    peak = rot.pick("p", catalog=cat, settings=settings, now=_ts(2026, 12, 14, 10), day_key="2026-12-14", day_start=0)
+    assert peak.provider_id == "gemini/gemini-flash"
+    valley = rot.pick("p", catalog=cat, settings=settings, now=_ts(2026, 12, 14, 13), day_key="2026-12-14", day_start=0)
+    assert valley.provider_id == "deepseek-offro/deepseek-flash"
+
+
+def test_deepseek_mode_without_deepseek_stays_on_main():
+    cat = _catalog()
+    rot = ProfileRotations()
+    rot.sync_profile("p", name="P", main="a", fallbacks=["b"])
+    settings = _settings("deepseek")
+    assert rot.pick("p", catalog=cat, settings=settings, now=_ts(2026, 12, 14, 10), day_key="2026-12-14", day_start=0).provider_id == "a"
+    assert rot.pick("p", catalog=cat, settings=settings, now=_ts(2026, 12, 14, 13), day_key="2026-12-14", day_start=0).provider_id == "a"

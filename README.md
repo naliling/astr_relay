@@ -4,7 +4,7 @@
 
 > 每个配置文件的主模型与第一个回退模型，按设定规则轮流上场。
 
-![version](https://img.shields.io/badge/version-1.1.4-2f6f7e) ![astrbot](https://img.shields.io/badge/AstrBot-%3E4.27.5-2f6f7e) ![license](https://img.shields.io/badge/license-MIT-2f6f7e) [![repo](https://img.shields.io/badge/GitHub-astrbot__plugin__astr__relay-2f6f7e)](https://github.com/naliling/astrbot_plugin_astr_relay)
+![version](https://img.shields.io/badge/version-1.1.5-2f6f7e) ![astrbot](https://img.shields.io/badge/AstrBot-%3E4.27.5-2f6f7e) ![license](https://img.shields.io/badge/license-MIT-2f6f7e) [![repo](https://img.shields.io/badge/GitHub-astrbot__plugin__astr__relay-2f6f7e)](https://github.com/naliling/astrbot_plugin_astr_relay)
 
 <details>
 <summary><b>安装</b></summary>
@@ -31,7 +31,7 @@ AstrBot 里每个配置文件（Profile）都在「主对话模型 ↔ 回退对
 
 - 每个配置文件各自一个池子：`[主对话模型, 回退对话模型的第一个]`，去重。其余回退项不参与轮换。
 - 模型轮换按回退对话模型的第一个切换；当它到达设定次数（或 Token / 时间 / 天数）后换回主模型，来回循环，不是硬上限，不会把两边都用完后就不回答。
-- 四种模式（在插件配置里切换）：
+- 五种模式（在插件配置里切换）：
 
 | 模式 | 含义 | 默认 |
 | --- | --- | --- |
@@ -39,8 +39,9 @@ AstrBot 里每个配置文件（Profile）都在「主对话模型 ↔ 回退对
 | tok `tokens` | 当前模型本块累计消耗达到 N Token 后换另一个 | 1,000,000 |
 | 时分 `time` | 每 N 分钟在两者间切换一次，从每日日切时刻起算 | 360 分钟（6 小时） |
 | 天 `day` | 每 N 天在两者间切换一次 | 1 天 |
+| deepseek `deepseek` | DeepSeek 官方峰时（北京时间工作日 09:00–12:00、14:00–18:00）改用备用模型，谷时用 deepseek 省一半；自动按 provider_id 识别 | 新增模式 |
 
-- 按次 / 按 Token 模式在每日日切（默认 0 点）时计数清零并回到主模型；时分模式从日切时刻重新计时；天模式从首次启用该配置文件的那天起每 N 天切换。
+- 按次 / 按 Token 模式在每日日切（默认 0 点）时计数清零并回到主模型；时分模式从日切时刻重新计时；天模式从首次启用该配置文件的那天起每 N 天切换；deepseek 模式按官方峰谷自动切，峰时避开 deepseek，周末与谷时用 deepseek。
 - 主模型留空时按宿主规则取默认（第一个 chat 模型）；回退第一个为空、与主模型相同或不存在时，池子退化成单模型，保证仍能用。
 - 遇到限流或余额不足立刻冷却并临时让位给池内另一个；普通错误连续 3 次后指数退避冷却，到期自动回池。
 - 带图请求优先挑声明了视觉能力的模型；上下文装不下的不参与本次选择。
@@ -80,7 +81,7 @@ AstrBot 里每个配置文件（Profile）都在「主对话模型 ↔ 回退对
 | `enable` | true | 总开关 |
 | `day_reset_hour` | 0 | 每日日切小时（0–23） |
 | `quota_guard` | true | 限流 / 余额不足冷却保护 |
-| `rotate_mode` | `count` | `count` 按次（默认）/ `tokens` tok / `time` 时分 / `day` 天 |
+| `rotate_mode` | `count` | `count` 按次（默认）/ `tokens` tok / `time` 时分 / `day` 天 / `deepseek` 省钱避峰 |
 | `rotate_count` | 25 | 按次模式：每个模型连续多少次后切换（1–100000） |
 | `rotate_tokens` | 1000000 | tok 模式：达到多少 Token 后切换 |
 | `rotate_minutes` | 360 | 时分模式：每隔多少分钟切换 |
