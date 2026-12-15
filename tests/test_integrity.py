@@ -42,7 +42,7 @@ def test_metadata_name_and_description():
 def test_readme_has_feedback_and_contributing():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "问题反馈与贡献" in readme
-    assert "github.com/naliling/astr_relay/issues" in readme
+    assert "github.com/naliling/astrbot_plugin_astr_relay/issues" in readme
     assert "回退对话模型的第一个" in readme
     assert "rotate_mode" in readme
 

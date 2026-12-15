@@ -4,12 +4,12 @@
 
 > 每个配置文件的主模型与第一个回退模型，按设定规则轮流上场。
 
-![version](https://img.shields.io/badge/version-1.1.4-2f6f7e) ![astrbot](https://img.shields.io/badge/AstrBot-%3E4.27.5-2f6f7e) ![license](https://img.shields.io/badge/license-MIT-2f6f7e) [![repo](https://img.shields.io/badge/GitHub-astr__relay-2f6f7e)](https://github.com/naliling/astr_relay)
+![version](https://img.shields.io/badge/version-1.1.4-2f6f7e) ![astrbot](https://img.shields.io/badge/AstrBot-%3E4.27.5-2f6f7e) ![license](https://img.shields.io/badge/license-MIT-2f6f7e) [![repo](https://img.shields.io/badge/GitHub-astrbot__plugin__astr__relay-2f6f7e)](https://github.com/naliling/astrbot_plugin_astr_relay)
 
 <details>
 <summary><b>安装</b></summary>
 
-要求 AstrBot `>4.27.5`。在 AstrBot 插件页面通过仓库地址 `https://github.com/naliling/astr_relay` 安装，或下载 [Release](https://github.com/naliling/astr_relay/releases) 里的 zip 上传。装上即生效，默认配置即可用（按次模式，每模型 25 次），不需要发任何指令。
+要求 AstrBot `>4.27.5`。在 AstrBot 插件页面通过仓库地址 `https://github.com/naliling/astrbot_plugin_astr_relay` 安装，或下载 [Release](https://github.com/naliling/astrbot_plugin_astr_relay/releases) 里的 zip 上传。装上即生效，默认配置即可用（按次模式，每模型 25 次），不需要发任何指令。
 
 </details>
 
@@ -132,9 +132,9 @@ astr接力只决定首选模型；选完之后，AstrBot 自带的“异常重�
 
 ## 问题反馈与贡献
 
-- **问题反馈**：到 [GitHub Issues](https://github.com/naliling/astr_relay/issues) 提一个 issue。为了能快速定位，请带上：涉及的配置文件名（如默认配置文件 / 某 bot 名）、模型 provider id（如 `gemini/gemini-3.5-flash-lite`）、当前轮换模式与阈值、复现步骤，以及事件流标题右侧「导出 CSV」下载的对账文件（里面没有 API Key）。日志里带 `[astr接力]` 的报错也一并发上。
+- **问题反馈**：到 [GitHub Issues](https://github.com/naliling/astrbot_plugin_astr_relay/issues) 提一个 issue。为了能快速定位，请带上：涉及的配置文件名（如默认配置文件 / 某 bot 名）、模型 provider id（如 `gemini/gemini-3.5-flash-lite`）、当前轮换模式与阈值、复现步骤，以及事件流标题右侧「导出 CSV」下载的对账文件（里面没有 API Key）。日志里带 `[astr接力]` 的报错也一并发上。
 - **功能建议**：同样发到 Issues，并说明你现在是怎么用的、卡在哪里——比直接说“加个功能”更容易做对。
-- **贡献代码**：Fork 本仓库，从 `main` 拉分支改完提交 PR（[Pull Requests](https://github.com/naliling/astr_relay/pulls)）。
+- **贡献代码**：Fork 本仓库，从 `main` 拉分支改完提交 PR（[Pull Requests](https://github.com/naliling/astrbot_plugin_astr_relay/pulls)）。
   - 跑测试：`cd plugins/repo_relay && python -m pytest tests -q`（仅依赖 Python 标准库和 pytest，不需要真机 AstrBot）。
   - 动了版本号的话，同步改 `metadata.yaml` 的 `version`、`relay/__init__.py` 的 `__version__`、`CHANGELOG.md` 的标题三处；更新日志用 [Keep a Changelog](https://keepachangelog.com/) 格式（Added / Changed / Fixed / Removed），不写空节、不堆 git 日志。
   - 不要提交 `__pycache__`、`data/`、pytest 缓存。

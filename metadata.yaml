@@ -21,7 +21,7 @@ desc: |
   配置项里没有选模型的项。
 version: 1.1.4
 author: 娜莉灵
-repo: https://github.com/naliling/astr_relay
+repo: https://github.com/naliling/astrbot_plugin_astr_relay
 astrbot_version: ">4.27.5"
 support_platforms:
   - aiocqhttp
